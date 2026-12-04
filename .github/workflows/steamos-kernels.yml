@@ -9,80 +9,80 @@ name: SteamOS kernels
 # token in the secret PR_TOKEN (repo scope) does.
 
 on:
-  schedule:
-    - cron: "23 5 * * *"
-  workflow_dispatch:
+    schedule:
+        - cron: "23 5 * * *"
+    workflow_dispatch:
 
 concurrency:
-  group: steamos-kernels
-  cancel-in-progress: false
+    group: steamos-kernels
+    cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
+    contents: write
+    pull-requests: write
 
 jobs:
-  scan:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.PR_TOKEN || github.token }}
+    scan:
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+                  token: ${{ secrets.PR_TOKEN || github.token }}
 
-      - name: Open a pull request for each new kernel
-        env:
-          GH_TOKEN: ${{ secrets.PR_TOKEN || github.token }}
-          BASE: ${{ github.event.repository.default_branch }}
-        run: |
-          set -euo pipefail
-          tag=$(git describe --tags --abbrev=0 --match 'v*')
-          since=$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/$tag")
-          echo "Kernels built since $tag ($(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)):"
+            - name: Open a pull request for each new kernel
+              env:
+                  GH_TOKEN: ${{ secrets.PR_TOKEN || github.token }}
+                  BASE: ${{ github.event.repository.default_branch }}
+              run: |
+                  set -euo pipefail
+                  tag=$(git describe --tags --abbrev=0 --match 'v*')
+                  since=$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/$tag")
+                  echo "Kernels built since $tag ($(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ)):"
 
-          kernels="$RUNNER_TEMP/kernels.json"
-          if ! python3 tools/steamos-new-kernels.py --since "$since" > "$kernels" 2> "$RUNNER_TEMP/scan.err"; then
-            cat "$RUNNER_TEMP/scan.err" >&2
-            exit 1
-          fi
-          sed 's/^warning: /::warning::/' "$RUNNER_TEMP/scan.err"
-          jq -r '.kernels[] | "  \(.version) (\(.repos | join(", ")), built \(.built))"' "$kernels"
+                  kernels="$RUNNER_TEMP/kernels.json"
+                  if ! python3 tools/steamos-new-kernels.py --since "$since" > "$kernels" 2> "$RUNNER_TEMP/scan.err"; then
+                    cat "$RUNNER_TEMP/scan.err" >&2
+                    exit 1
+                  fi
+                  sed 's/^warning: /::warning::/' "$RUNNER_TEMP/scan.err"
+                  jq -r '.kernels[] | "  \(.version) (\(.repos | join(", ")), built \(.built))"' "$kernels"
 
-          base_sha=$(git rev-parse HEAD)
-          git log "$tag..HEAD" --format=%s > "$RUNNER_TEMP/subjects"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  base_sha=$(git rev-parse HEAD)
+                  git log "$tag..HEAD" --format=%s > "$RUNNER_TEMP/subjects"
+                  git config user.name "github-actions[bot]"
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for version in $(jq -r '.kernels[].version' "$kernels"); do
-            branch="steamos-kernel/${version//[^0-9A-Za-z._-]/-}"
-            subject=$(jq -r --arg v "$version" '.kernels[] | select(.version == $v) | .subject' "$kernels")
-            body=$(jq -r --arg v "$version" '.kernels[] | select(.version == $v) | .body' "$kernels")
+                  for version in $(jq -r '.kernels[].version' "$kernels"); do
+                    branch="steamos-kernel/${version//[^0-9A-Za-z._-]/-}"
+                    subject=$(jq -r --arg v "$version" '.kernels[] | select(.version == $v) | .subject' "$kernels")
+                    body=$(jq -r --arg v "$version" '.kernels[] | select(.version == $v) | .body' "$kernels")
 
-            # A commit (also a squashed pull request) since the release, or a pull request or branch of
-            # any state, means the kernel was dealt with. A closed pull request is a decision not to list it.
-            if grep -Eq "SteamOS kernel ${version//./\\.}([^0-9A-Za-z._-]|\$)" "$RUNNER_TEMP/subjects"; then
-              echo "$version: already in the history since $tag"
-              continue
-            fi
-            if [ "$(gh pr list --state all --head "$branch" --json number --jq length)" != 0 ]; then
-              echo "$version: has a pull request"
-              continue
-            fi
-            if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-              echo "$version: has a branch"
-              continue
-            fi
+                    # A commit (also a squashed pull request) since the release, or a pull request or branch of
+                    # any state, means the kernel was dealt with. A closed pull request is a decision not to list it.
+                    if grep -Eq "SteamOS kernel ${version//./\\.}([^0-9A-Za-z._-]|\$)" "$RUNNER_TEMP/subjects"; then
+                      echo "$version: already in the history since $tag"
+                      continue
+                    fi
+                    if [ "$(gh pr list --state all --head "$branch" --json number --jq length)" != 0 ]; then
+                      echo "$version: has a pull request"
+                      continue
+                    fi
+                    if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+                      echo "$version: has a branch"
+                      continue
+                    fi
 
-            git switch -q -c "$branch" "$base_sha"
-            git commit -q --allow-empty -m "$subject" -m "$body"
-            git push -q origin "$branch"
-            gh pr create --base "$BASE" --head "$branch" --title "$subject" --body-file - << EOF
-          $body
+                    git switch -q -c "$branch" "$base_sha"
+                    git commit -q --allow-empty -m "$subject" -m "$body"
+                    git push -q origin "$branch"
+                    gh pr create --base "$BASE" --head "$branch" --title "$subject" --body-file - << EOF
+                  $body
 
-          The commit is empty on purpose: it only puts the kernel in the changelog of the next release. Keep it when merging (rebase and merge, or a merge commit), because a squash merge can drop an empty commit. Close the pull request instead if the kernel needs no mention.
+                  The commit is empty on purpose: it only puts the kernel in the changelog of the next release. Keep it when merging (rebase and merge, or a merge commit), because a squash merge can drop an empty commit. Close the pull request instead if the kernel needs no mention.
 
-          Opened by the SteamOS kernels workflow.
-          EOF
-            git switch -q --detach "$base_sha"
-            echo "$version: opened a pull request"
-          done
+                  Opened by the SteamOS kernels workflow.
+                  EOF
+                    git switch -q --detach "$base_sha"
+                    echo "$version: opened a pull request"
+                  done

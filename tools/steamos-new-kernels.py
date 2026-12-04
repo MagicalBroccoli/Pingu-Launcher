@@ -65,7 +65,12 @@ def new_kernels(
                 continue
             entry = found.setdefault(
                 kernel["VERSION"],
-                {"version": kernel["VERSION"], "series": name, "repos": [], "built": built},
+                {
+                    "version": kernel["VERSION"],
+                    "series": name,
+                    "repos": [],
+                    "built": built,
+                },
             )
             entry["repos"].append(repo)
     kernels = []
@@ -95,7 +100,11 @@ def unlisted_series(
         if (match := re.fullmatch(r"linux-neptune-(\d+)", name))
     }
     return sorted(
-        (name for name in names if name not in series and series_version(name) >= oldest),
+        (
+            name
+            for name in names
+            if name not in series and series_version(name) >= oldest
+        ),
         key=series_version,
     )
 

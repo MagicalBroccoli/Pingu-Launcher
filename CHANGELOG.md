@@ -1,3 +1,14 @@
+## v0.5.0 (2026-12-04)
+
+### Feat
+
+- **steamos**: add support for SteamOS kernel 7.3.5.valve1-1
+- **steamos**: add support for SteamOS kernel 7.2.15.valve1nofrl-1
+- **steamos**: add support for SteamOS kernel 7.2.15.valve1-2
+- **launcher**: add a self updater that only looks for releases once allowed
+- **launcher**: find the artifact.dll of the game tree beside a launcher stub
+- **launcher**: only games whose artifact.dll carries the VBS 2.0 check need AVX-512 hidden
+
 ## v0.4.0 (2026-11-22)
 
 ### Feat
