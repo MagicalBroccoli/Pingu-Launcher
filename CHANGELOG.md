@@ -1,3 +1,9 @@
+## v0.5.1 (2026-12-04)
+
+### Fix
+
+- **launcher**: corrected the current-version reading for the self updater
+
 ## v0.5.0 (2026-12-04)
 
 ### Feat
