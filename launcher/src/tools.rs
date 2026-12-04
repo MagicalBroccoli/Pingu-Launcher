@@ -1,4 +1,4 @@
-//! The command line tools: runtime maintenance, module sources, the native self test.
+//! The command line tools: launcher updates, runtime maintenance, module sources, the native self test.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +11,8 @@ use crate::cmd::{self, Cancel};
 use crate::home::Home;
 use crate::install::{self, Module};
 use crate::runtime::{self, Provision, load_lock};
-use crate::sys::Sys;
+use crate::selfupdate;
+use crate::sys::{Sys, shell_quote};
 use crate::wrapper;
 
 fn host_glibc(sys: &Sys) -> Result<String, String> {
@@ -35,9 +36,64 @@ fn progress(line: &str) {
     eprintln!("{line}");
 }
 
+fn is_root() -> bool {
+    // SAFETY: geteuid has no arguments and cannot fail.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Root updates the binary and the boot service's copy of it without recording anything; the
+/// window's pkexec runs this. The user's run only names the command for a stale copy.
+fn self_update(sys: &Sys, home: &Home) -> Result<(), String> {
+    let root = is_root();
+    let outcome = if root {
+        selfupdate::refresh_as_root(sys)
+    } else {
+        selfupdate::refresh(sys, home)
+    }
+    .map_err(|failure| failure.to_string())?;
+    println!("{}", outcome.describe());
+    if root {
+        if install::refresh_launcher_copy(sys)? {
+            println!("Refreshed the copy of the launcher that the boot service runs.");
+        }
+    } else if install::launcher_copy_stale(sys) {
+        println!(
+            "The boot service of this ostree image runs its own copy of the launcher. Refresh it with `sudo {} module refresh-launcher`.",
+            shell_quote(&sys.exe)
+        );
+    }
+    Ok(())
+}
+
 pub fn run(sys: &Sys, home: &Home, tool: Tool) -> Result<(), String> {
     let cancel = Cancel::default();
     match tool {
+        Tool::SelfUpdate => self_update(sys, home),
+        Tool::UpdateChecks { allowed } => {
+            match allowed {
+                Some(allowed) => println!(
+                    "{}",
+                    selfupdate::answer_update_checks(sys, home, allowed)
+                        .map_err(|failure| failure.to_string())?
+                ),
+                None => println!("{}", selfupdate::describe_update_checks(home)),
+            }
+            Ok(())
+        }
+        Tool::RefreshLauncherCopy => {
+            if !is_root() {
+                return Err(format!(
+                    "Refreshing the copy needs root. Run `sudo {} module refresh-launcher`.",
+                    shell_quote(&sys.exe)
+                ));
+            }
+            if install::refresh_launcher_copy(sys)? {
+                println!("Refreshed the copy of the launcher that the boot service runs.");
+            } else {
+                println!("No copy of the launcher needs refreshing.");
+            }
+            Ok(())
+        }
         Tool::Provision { gpu } => {
             let gpu = gpu_or_detected(sys, gpu)?;
             let glibc = host_glibc(sys)?;

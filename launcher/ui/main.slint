@@ -15,6 +15,9 @@ export struct CheckItem {
     // The button's label and the id the Rust side maps back to the work; empty without a button.
     action: string,
     action-id: string,
+    // A second, less prominent button next to the first; empty without one.
+    secondary: string,
+    secondary-id: string,
 }
 
 export struct NoticeBlock {
@@ -153,6 +156,12 @@ component CheckCard inherits Rectangle {
             if root.running == root.item.action-id: ProgressIndicator {
                 indeterminate: true;
                 width: 240px;
+            }
+
+            if root.item.secondary != "": Button {
+                text: root.item.secondary;
+                enabled: !root.busy;
+                clicked => { root.run(root.item.secondary-id); }
             }
         }
     }

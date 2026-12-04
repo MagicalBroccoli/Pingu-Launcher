@@ -67,10 +67,17 @@ fn legacy_mode_still_needs_its_three_requirements() {
     assert_problem(&report, "UMIP");
     assert_problem(&report, "CPUID faulting");
     assert_problem(&report, "pingu-hook");
-    // An active UMIP needs the module even without the restriction.
+    // An active UMIP needs the module even without the restriction. The data directory is
+    // unusable, so the launcher's question about update checks is open again.
     assert_eq!(
         titles(&report),
-        ["UMIP", "CPUID faulting", "pingu-hook", "pingu-policy"]
+        [
+            "UMIP",
+            "CPUID faulting",
+            "pingu-hook",
+            "pingu-policy",
+            "Pingu Launcher"
+        ]
     );
 }
 

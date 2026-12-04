@@ -1,11 +1,13 @@
 use std::fmt::Write as _;
 
 use crate::assets;
+use crate::github::Update;
 use crate::home::Home;
 use crate::hook;
 use crate::install::{self, Module};
 use crate::mode::{Detection, GameMode, Hiding};
 use crate::runtime::{self, RuntimeInfo, RuntimeMode};
+use crate::selfupdate::{self, UpdateChecks};
 use crate::sys::{CpuInfo, Sys, shell_quote};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,24 +20,37 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     InstallPolicyModule,
+    UpdateLauncher,
+    AllowUpdateChecks,
+    DeclineUpdateChecks,
 }
 
 impl Action {
     pub fn id(self) -> &'static str {
         match self {
             Self::InstallPolicyModule => "install-policy",
+            Self::UpdateLauncher => "update-launcher",
+            Self::AllowUpdateChecks => "allow-update-checks",
+            Self::DeclineUpdateChecks => "decline-update-checks",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        [Self::InstallPolicyModule]
-            .into_iter()
-            .find(|action| action.id() == id)
+        [
+            Self::InstallPolicyModule,
+            Self::UpdateLauncher,
+            Self::AllowUpdateChecks,
+            Self::DeclineUpdateChecks,
+        ]
+        .into_iter()
+        .find(|action| action.id() == id)
     }
 
-    pub fn module(self) -> Module {
+    /// The kernel module the action installs; None for the actions that need no root.
+    pub fn module(self) -> Option<Module> {
         match self {
-            Self::InstallPolicyModule => Module::Policy,
+            Self::InstallPolicyModule => Some(Module::Policy),
+            Self::UpdateLauncher | Self::AllowUpdateChecks | Self::DeclineUpdateChecks => None,
         }
     }
 }
@@ -51,6 +66,9 @@ pub struct Check {
     pub action: Option<Action>,
     /// The button's text; empty without an action.
     pub action_label: &'static str,
+    /// A second, less prominent button, for a question that has two answers.
+    pub secondary: Option<Action>,
+    pub secondary_label: &'static str,
     /// A risk to point out that does not make the check fail; empty when there is none.
     pub warning: String,
 }
@@ -64,6 +82,8 @@ impl Check {
             fix: String::new(),
             action: None,
             action_label: "",
+            secondary: None,
+            secondary_label: "",
             warning: String::new(),
         }
     }
@@ -76,6 +96,8 @@ impl Check {
             fix: fix.into(),
             action: None,
             action_label: "",
+            secondary: None,
+            secondary_label: "",
             warning: String::new(),
         }
     }
@@ -146,6 +168,16 @@ impl Plan {
     }
 }
 
+/// What the launcher itself has to say. It opens the window even when everything is ready, and
+/// Launch still starts the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// A newer release of the launcher, found by an earlier start.
+    Update(Update),
+    /// Nobody said yet whether a start may look for a newer release.
+    Question,
+}
+
 #[derive(Clone, Debug)]
 pub struct Report {
     pub plan: Plan,
@@ -154,6 +186,7 @@ pub struct Report {
     pub runtime: Option<RuntimeInfo>,
     /// Whether modules or their boot loading are installed, which the window can remove.
     pub installed: bool,
+    pub notice: Option<Notice>,
 }
 
 impl Report {
@@ -226,13 +259,58 @@ pub fn run_all(sys: &Sys, home: &Home, mode: RuntimeMode, detection: &Detection)
         checks.push(check_policy_module(sys, emulation));
     }
     checks.extend(check_deprecated(sys, &params, plan.policy || emulation));
+    let notice = match selfupdate::update_checks(home) {
+        UpdateChecks::Undecided => Some(Notice::Question),
+        UpdateChecks::Off => None,
+        UpdateChecks::On => selfupdate::available_update(home).map(Notice::Update),
+    };
+    checks.extend(notice.as_ref().map(|notice| launcher_card(sys, notice)));
     let runtime = plan.policy.then(|| runtime::detect(sys, home, mode));
     Report {
         plan,
         checks,
         runtime,
         installed: install::installed(sys),
+        notice,
     }
+}
+
+/// The launcher's own card, which never fails. Building the report never talks to the network.
+fn launcher_card(sys: &Sys, notice: &Notice) -> Check {
+    match notice {
+        Notice::Question => ask_update_checks(sys),
+        Notice::Update(update) => offer_update(sys, update),
+    }
+}
+
+fn ask_update_checks(sys: &Sys) -> Check {
+    let mut check = Check::ok(
+        selfupdate::TITLE,
+        "May the launcher look for a newer release of itself on GitHub when it starts (at most every six hours)? \
+         Until you answer it never contacts GitHub, and it never downloads or replaces anything unless you press Update. \
+         From a terminal, the command below does the same as Allow.",
+    );
+    check.fix = selfupdate::update_checks_command(sys, true);
+    check.action = Some(Action::AllowUpdateChecks);
+    check.action_label = "Allow";
+    check.secondary = Some(Action::DeclineUpdateChecks);
+    check.secondary_label = "No thanks";
+    check
+}
+
+/// The launcher works as it is; the user decides whether to replace it.
+fn offer_update(sys: &Sys, update: &Update) -> Check {
+    let mut check = Check::ok(
+        selfupdate::TITLE,
+        format!(
+            "Running {}. An update is available: {}.",
+            update.installed, update.latest
+        ),
+    );
+    check.fix = selfupdate::update_command(sys);
+    check.action = Some(Action::UpdateLauncher);
+    check.action_label = "Update";
+    check
 }
 
 fn check_umip(sys: &Sys, cpu: &CpuInfo, params: &[String]) -> Check {
@@ -512,9 +590,12 @@ const LOCAL_LABEL: &str = "Build and install module";
 
 /// Adds the install button when the tools are there, or says what is missing.
 fn offer(sys: &Sys, mut check: Check, action: Action) -> Check {
+    let Some(module) = action.module() else {
+        return check;
+    };
     if sys.is_steamos() {
         // SteamOS has no DKMS; the launcher carries modules built for Valve's kernels.
-        if install::prebuilt_available(sys, action.module()) && install::available(sys) {
+        if install::prebuilt_available(sys, module) && install::available(sys) {
             check.action = Some(action);
             check.action_label = PREBUILT_LABEL;
         }
@@ -525,7 +606,7 @@ fn offer(sys: &Sys, mut check: Check, action: Action) -> Check {
         if install::available(sys) {
             check.action = Some(action);
             check.action_label = LOCAL_LABEL;
-            if install::plan(sys, action.module()).contains(&install::Step::LocalBuild)
+            if install::plan(sys, module).contains(&install::Step::LocalBuild)
                 && let Some(problem) = install::vm_test_problem(sys)
             {
                 check.warning = install::vm_warning(sys, problem);
@@ -537,7 +618,7 @@ fn offer(sys: &Sys, mut check: Check, action: Action) -> Check {
         check.action = Some(action);
         check.action_label = DKMS_LABEL;
         if action == Action::InstallPolicyModule
-            && install::plan(sys, action.module()).contains(&install::Step::DkmsInstall)
+            && install::plan(sys, module).contains(&install::Step::DkmsInstall)
             && let Some(problem) = install::vm_test_problem(sys)
         {
             check.warning = install::vm_warning(sys, problem);

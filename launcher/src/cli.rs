@@ -33,6 +33,13 @@ Options:
   -h, --help           Show this help
 
 Tools:
+  self-update          Download the latest release of the launcher and replace this binary
+                       unless it is current (needs write access to its directory; the
+                       window asks for the password through pkexec when you lack it)
+  update-check [on|off]
+                       Allow or forbid a start to look for a newer release of the launcher
+                       on GitHub (asked once in the window; nothing contacts GitHub until
+                       you allow it); without an argument it shows the setting
   runtime provision [--gpu GPU]
                        Generate or upgrade the private runtime and select it
   runtime build [--gpu GPU] [--offline] [--work DIR]
@@ -50,6 +57,9 @@ Tools:
                        updates
   module rebuild       Build pingu-policy for the running kernel on an ostree image (needs
                        root; the boot service runs it)
+  module refresh-launcher
+                       Copy this launcher to where the ostree boot service runs it (needs
+                       root; the window does it after an update)
   module uninstall     Remove the installed modules and their loading at boot (needs root)
   selftest             Run the native module test (needs the loaded module)
   prepare PROTON_DIR   Print the companion Proton the wrapper would use
@@ -73,6 +83,11 @@ pub struct Options {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Tool {
+    SelfUpdate,
+    /// Turns the lookups of a start on or off; None reports the setting.
+    UpdateChecks {
+        allowed: Option<bool>,
+    },
     Provision {
         gpu: Option<String>,
     },
@@ -98,6 +113,7 @@ pub enum Tool {
     },
     InstallModule,
     RebuildModule,
+    RefreshLauncherCopy,
     UninstallModules,
     Selftest,
     Prepare {
@@ -198,6 +214,10 @@ fn parse_tool(name: &str, args: Vec<String>) -> Result<Tool, String> {
             none(&positional)?;
             Ok(Tool::RebuildModule)
         }
+        ("module", "refresh-launcher") => {
+            none(&positional)?;
+            Ok(Tool::RefreshLauncherCopy)
+        }
         ("module", "uninstall") => {
             none(&positional)?;
             Ok(Tool::UninstallModules)
@@ -205,6 +225,22 @@ fn parse_tool(name: &str, args: Vec<String>) -> Result<Tool, String> {
         ("selftest", _) => {
             none(&positional)?;
             Ok(Tool::Selftest)
+        }
+        ("self-update", _) => {
+            none(&positional)?;
+            Ok(Tool::SelfUpdate)
+        }
+        ("update-check", _) => {
+            match positional.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                [] => Ok(Tool::UpdateChecks { allowed: None }),
+                ["on"] => Ok(Tool::UpdateChecks {
+                    allowed: Some(true),
+                }),
+                ["off"] => Ok(Tool::UpdateChecks {
+                    allowed: Some(false),
+                }),
+                _ => Err("update-check takes on or off, or nothing to show the setting".into()),
+            }
         }
         ("prepare", _) => Ok(Tool::Prepare {
             proton: one("prepare", positional)?,
@@ -259,7 +295,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Parsed {
             other if other.starts_with('-') && other.len() > 1 => {
                 return Parsed::Error(format!("unknown option {other}"));
             }
-            "runtime" | "module" | "selftest" | "prepare" | "notify" => {
+            "runtime" | "module" | "selftest" | "self-update" | "update-check" | "prepare"
+            | "notify" => {
                 return match parse_tool(&arg, args.collect()) {
                     Ok(tool) => Parsed::Tool {
                         data_dir: options.data_dir,
@@ -354,6 +391,46 @@ mod tests {
             parse(words(&["notify", "only"])),
             Parsed::Error(_)
         ));
+    }
+
+    #[test]
+    fn the_launcher_updates_itself_without_arguments() {
+        assert_eq!(tool(&["self-update"]), Tool::SelfUpdate);
+        assert!(matches!(
+            parse(words(&["self-update", "now"])),
+            Parsed::Error(_)
+        ));
+        assert_eq!(
+            tool(&["module", "refresh-launcher"]),
+            Tool::RefreshLauncherCopy
+        );
+        assert!(matches!(
+            parse(words(&["module", "refresh-launcher", "x"])),
+            Parsed::Error(_)
+        ));
+    }
+
+    #[test]
+    fn update_checks_are_turned_on_or_off_or_shown() {
+        assert_eq!(
+            tool(&["update-check"]),
+            Tool::UpdateChecks { allowed: None }
+        );
+        assert_eq!(
+            tool(&["update-check", "on"]),
+            Tool::UpdateChecks {
+                allowed: Some(true)
+            }
+        );
+        assert_eq!(
+            tool(&["update-check", "off"]),
+            Tool::UpdateChecks {
+                allowed: Some(false)
+            }
+        );
+        for bad in [&["update-check", "yes"][..], &["update-check", "on", "off"]] {
+            assert!(matches!(parse(words(bad)), Parsed::Error(_)), "{bad:?}");
+        }
     }
 
     #[test]

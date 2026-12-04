@@ -3,11 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::checks::{self, Action, Check, Report, Status};
+use crate::checks::{self, Action, Check, Notice, Report, Status};
 use crate::home::Home;
-use crate::install;
+use crate::install::{self, Module};
 use crate::mode::Detection;
 use crate::runtime::{Provision, RuntimeMode};
+use crate::selfupdate;
 use crate::sys::Sys;
 
 slint::include_modules!();
@@ -36,6 +37,8 @@ fn item(check: &Check) -> CheckItem {
         warning: check.warning.as_str().into(),
         action: check.action_label.into(),
         action_id: check.action.map_or("", Action::id).into(),
+        secondary: check.secondary_label.into(),
+        secondary_id: check.secondary.map_or("", Action::id).into(),
     }
 }
 
@@ -72,7 +75,24 @@ pub fn apply_report(ui: &MainWindow, report: &Report) {
 
     let problems = report.problem_count();
     ui.set_all_ok(problems == 0);
-    if problems == 0 {
+    if let (0, Some(Notice::Update(update))) = (problems, &report.notice) {
+        ui.set_headline("Update available".into());
+        ui.set_subline(
+            format!(
+                "{} {} can be installed (running {}). Press Update on its card, or launch with what is installed.",
+                selfupdate::TITLE,
+                update.latest,
+                update.installed
+            )
+            .into(),
+        );
+    } else if let (0, Some(Notice::Question)) = (problems, &report.notice) {
+        ui.set_headline("Ready to play".into());
+        ui.set_subline(
+            "Every requirement for this game is met. The Pingu Launcher card below asks one question."
+                .into(),
+        );
+    } else if problems == 0 {
         ui.set_headline("Ready to play".into());
         ui.set_subline("Every requirement for this game is met.".into());
     } else {
@@ -201,13 +221,35 @@ pub fn run(
             ui.set_busy(true);
             ui.set_running_action(action.id().into());
             ui.set_action_failed(false);
-            ui.set_action_log("Waiting for the password prompt...".into());
+            ui.set_action_log(
+                match action {
+                    Action::InstallPolicyModule => "Waiting for the password prompt...".into(),
+                    Action::UpdateLauncher if selfupdate::needs_root(&sys) => {
+                        "Waiting for the password prompt...".into()
+                    }
+                    Action::UpdateLauncher => format!("Downloading {}...", selfupdate::TITLE),
+                    Action::AllowUpdateChecks => "Looking for a newer release...".into(),
+                    Action::DeclineUpdateChecks => "Saving your answer...".into(),
+                }
+                .into(),
+            );
 
             let (weak, sys, home, detection) =
                 (weak.clone(), sys.clone(), home.clone(), detection.clone());
             std::thread::spawn(move || {
                 let log = action_log(&weak);
-                let result = install::run_elevated(&sys, action.module(), &log);
+                let result = match action {
+                    Action::InstallPolicyModule => {
+                        install::run_elevated(&sys, Module::Policy, &log)
+                    }
+                    Action::UpdateLauncher => selfupdate::update_with_prompt(&sys, &home, &log),
+                    Action::AllowUpdateChecks | Action::DeclineUpdateChecks => {
+                        let allowed = action == Action::AllowUpdateChecks;
+                        selfupdate::answer_update_checks(&sys, &home, allowed)
+                            .map(|text| log(&text))
+                            .map_err(|failure| failure.to_string())
+                    }
+                };
                 let report = checks::run_all(&sys, &home, mode, &detection);
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_busy(false);

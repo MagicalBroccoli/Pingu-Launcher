@@ -37,6 +37,42 @@ The game decides what is required:
   of a game that needs AVX-512 hidden and the private runtime card says that only such
   games need it.
 
+## Update The Launcher
+
+The launcher replaces itself from the releases of its own repository, and only when you ask:
+
+- Looking for a newer release is opt-in. The window asks, on a **Pingu Launcher** card,
+  whether a start may look (**Allow** or **No thanks**). Until you answer, the launcher never
+  contacts GitHub. Starting a game opens the window for the question even when everything is
+  ready, until it is answered; **Launch** starts the game without answering. `pingu-launcher
+  update-check on` and `update-check off` give the answer from a terminal, and `update-check`
+  alone shows it. The answer and what the lookups found are kept in `launcher.json` in the
+  data directory.
+- With the lookups on, a start looks up the latest release at most every six hours and records
+  its tag. When it is newer than the running launcher, starting a game opens the window even
+  though everything is ready, with the headline **Update available** and an **Update** button
+  on the card; **Launch** starts the game with the installed version. The window opens at every
+  start until the update is installed. Without a display the game starts as it is and a line
+  on stderr says so; `--check` lists the update on the card. An unreachable GitHub is ignored.
+- `pingu-launcher self-update` (or the button) works whatever the answer is. It downloads
+  `pingu-launcher-<version>-x86_64` and its `.sha256` file, refuses a file that does not match
+  the checksum or is no executable, and moves the verified file over the running binary. A
+  release that is not newer is never installed. The checksum file comes from the same release,
+  so it catches damaged downloads but does not replace trusting the release itself.
+- The requests are made by the launcher itself (no `curl`), respect the proxy variables and need
+  no GitHub account or token.
+- The directory of the binary decides who updates it. Where you can write to it, the update
+  runs as you. Where you cannot (`/usr/local/bin`, `/opt`), the button asks for your password
+  through `pkexec` and the root process looks up and downloads the release itself, without your
+  proxy settings; on the command line `self-update` stops and names
+  `sudo pingu-launcher self-update`. Root records nothing in your data directory, so the window
+  withdraws the offer itself. A read-only directory (`/usr` on ostree) cannot be updated at all.
+- The running process keeps the old version, so start the launcher again afterwards.
+- On ostree images the boot service runs its own copy in `/var/lib/pingu-runtime`, made by
+  `module install`. After an update the button refreshes it through `pkexec`, as root does
+  at the end of `sudo pingu-launcher self-update`; `sudo pingu-launcher module refresh-launcher`
+  only refreshes the copy. A `self-update` without root says when the copy is stale.
+
 ## Build And Select A Runtime
 
 Only for games that need AVX-512 hidden, and only on hosts with AVX-512 packages. The window's

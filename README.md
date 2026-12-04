@@ -52,6 +52,9 @@ itself:
 - **Generate runtime** builds the private library runtime on hosts whose packages contain
   AVX-512 code. Only games that need AVX-512 hidden need it: the window shows the card when
   no game is given and says so.
+- The **Pingu Launcher** card asks whether the launcher may look for a newer release of
+  itself on GitHub when it starts (**Allow** or **No thanks**). It never contacts GitHub until
+  you allow it.
 - A **Deprecated setup** card appears when the previous setup is still there (the
   `cpuid_fault_emulation` module, `clearcpuid=umip`, `fred=off`, `ibt=off`) and lists
   the steps to migrate. Kernel command line changes and reboots are shown as steps to do
@@ -205,8 +208,20 @@ arbitrary future kernel compatibility is not guaranteed.
 
 ## Update And Uninstall
 
-Download a newer release and replace the binary. The window offers **Upgrade runtime**
-when a newer package list is available, and DKMS rebuilds the module for new kernels.
+Download a newer release and replace the binary, or let the launcher do it. Once you allowed
+it (the window asks the first time you start a game or open it, and the launcher contacts
+GitHub never before), a start looks for a newer release of the launcher at most every six
+hours. When there is one, starting a game opens the window with the headline **Update
+available** and an **Update** button on the **Pingu Launcher** card; **Launch** starts the game
+with the installed version. The button and `pingu-launcher self-update` download the
+release binary, check it against the `.sha256` file of the release and replace the running
+file; start it again to use the new version. When you cannot write to the directory of the
+binary (such as `/usr/local/bin`) the button asks for your password through `pkexec` and the
+root process does the update, and `self-update` names the `sudo` command. On ostree images
+such as Bazzite the boot service keeps its own copy of the launcher, which the button
+refreshes through `pkexec` too. `pingu-launcher update-check off` turns the lookups off again.
+The window offers **Upgrade runtime** when a newer package list is available, and DKMS
+rebuilds the module for new kernels.
 
 The **Uninstall** button at the bottom left of the window removes the installed modules
 and their loading at boot (it asks to confirm and for your password). The data directory

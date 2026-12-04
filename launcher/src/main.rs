@@ -6,6 +6,7 @@ use pingu_launcher::cli::{self, Parsed, USAGE};
 use pingu_launcher::home::Home;
 use pingu_launcher::launch;
 use pingu_launcher::mode;
+use pingu_launcher::selfupdate;
 use pingu_launcher::sys::Sys;
 use pingu_launcher::tools;
 use pingu_launcher::ui::{self, Outcome};
@@ -38,14 +39,18 @@ fn main() -> ExitCode {
     let sys = Sys::real();
     let home = Home::locate(&sys, options.data_dir.clone());
     let detection = mode::detect(&sys, &command, options.mode);
+    // Does nothing until the user allowed it in the window or with `update-check on`.
+    selfupdate::look_for_update(&sys, &home);
     let report = checks::run_all(&sys, &home, options.runtime, &detection);
 
     if options.check {
         print!("{}", checks::render_text(&report));
         return exit_code(report.ok());
     }
-    // With nothing to launch, the window is the whole point.
-    if report.ok() && !options.force_ui && !command.is_empty() {
+    // With nothing to launch, the window is the whole point. A newer launcher release, or the open
+    // question whether to look for one, also opens it; Launch then starts the game as usual.
+    let ready = report.ok() && !options.force_ui && !command.is_empty();
+    if ready && report.notice.is_none() {
         return proceed(&sys, &home, &report, &command);
     }
 
@@ -64,6 +69,13 @@ fn main() -> ExitCode {
         }
         Ok(Outcome::Quit { ok }) => exit_code(ok && command.is_empty()),
         Err(error) => {
+            // The notice is no reason to refuse a game that is ready.
+            if ready {
+                eprintln!(
+                    "pingu-launcher: cannot open a window ({error}), so the launcher's own notice is skipped."
+                );
+                return proceed(&sys, &home, &report, &command);
+            }
             report_without_window(&report, &error);
             exit_code(report.ok() && command.is_empty())
         }

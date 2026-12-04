@@ -20,6 +20,8 @@ pub struct Sys {
     pub arm_check: ArmCheck,
     /// The prebuilt SteamOS modules, as `<kernel build ID>/<file>` assets.
     pub steamos_modules: &'static [crate::assets::Asset],
+    /// Where the releases of the launcher are served; tests use a local server.
+    pub github_url: String,
 }
 
 impl Sys {
@@ -37,6 +39,7 @@ impl Sys {
             native_xcr0,
             arm_check: run_arm_check,
             steamos_modules: crate::assets::STEAMOS_MODULES,
+            github_url: "https://github.com".to_string(),
         }
     }
 

@@ -68,6 +68,8 @@ fn machine(root: &Path) -> (Sys, Home) {
         "",
     );
     let home = root.join("home/user/.local/share/pingu-runtime");
+    // Answered, so the screenshot shows the requirements only.
+    write(&home, "launcher.json", "{\"check_for_updates\": false}\n");
     write(
         &home,
         "runtime-generations/nvidia-current/runtime.json",
@@ -82,6 +84,7 @@ fn machine(root: &Path) -> (Sys, Home) {
         native_xcr0: || Some(0x2e7),
         arm_check: |_, _| Ok(()),
         steamos_modules: &[],
+        github_url: String::new(),
     };
     (sys, Home { root: home })
 }

@@ -24,6 +24,7 @@ slint = { version = "1.18", default-features = false, features = [
     "renderer-femtovg",
 ] }
 tar = { version = "0.4", default-features = false }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [build-dependencies]
 slint-build = "1.18"

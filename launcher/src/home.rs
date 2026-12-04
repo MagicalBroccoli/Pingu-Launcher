@@ -37,6 +37,11 @@ impl Home {
         self.file("variants")
     }
 
+    /// What the launcher knows about releases of itself: the update check choice and the newest release a start found.
+    pub fn launcher_record(&self) -> PathBuf {
+        self.file("launcher.json")
+    }
+
     /// Where the embedded helper programs are written.
     pub fn bin(&self) -> PathBuf {
         self.file("bin")

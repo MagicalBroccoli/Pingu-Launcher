@@ -565,13 +565,43 @@ fn write_loader(sys: &Sys, with_launcher: bool) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", destination.display()))?;
     }
     if with_launcher {
-        let data = fs::read(&sys.exe).map_err(|error| format!("{}: {error}", sys.exe.display()))?;
-        let destination = sys.path(STEAMOS_BASE).join(LAUNCHER_COPY);
-        assets::install(&destination, &data, 0o755)
-            .map_err(|error| format!("{}: {error}", destination.display()))?;
+        write_launcher_copy(sys)?;
     }
     relabel(sys);
     Ok(())
+}
+
+fn launcher_copy_path(sys: &Sys) -> std::path::PathBuf {
+    sys.path(STEAMOS_BASE).join(LAUNCHER_COPY)
+}
+
+fn write_launcher_copy(sys: &Sys) -> Result<bool, String> {
+    let data = fs::read(&sys.exe).map_err(|error| format!("{}: {error}", sys.exe.display()))?;
+    let destination = launcher_copy_path(sys);
+    assets::install(&destination, &data, 0o755)
+        .map_err(|error| format!("{}: {error}", destination.display()))
+}
+
+/// The root owned copy of this launcher that the boot service of an ostree image runs, once `module install` made it.
+pub fn launcher_copy(sys: &Sys) -> Option<std::path::PathBuf> {
+    Some(launcher_copy_path(sys)).filter(|path| sys.is_ostree() && path.is_file())
+}
+
+/// Whether the copy differs from this launcher, as after an update that ran without root.
+pub fn launcher_copy_stale(sys: &Sys) -> bool {
+    let Some(copy) = launcher_copy(sys) else {
+        return false;
+    };
+    matches!((fs::read(copy), fs::read(&sys.exe)), (Ok(copy), Ok(exe)) if copy != exe)
+}
+
+/// Makes the copy equal to this launcher, which the boot service runs to rebuild the module after a kernel update; the caller must be root. False when there is no copy or it was current.
+pub fn refresh_launcher_copy(sys: &Sys) -> Result<bool, String> {
+    if launcher_copy(sys).is_none() || !write_launcher_copy(sys)? {
+        return Ok(false);
+    }
+    relabel(sys);
+    Ok(true)
 }
 
 /// Best effort: with SELinux enforcing, the loader service and kmod only use files that carry the types of system files.
@@ -1000,29 +1030,36 @@ pub fn run_elevated(
     module: Module,
     on_line: &(dyn Fn(&str) + Sync),
 ) -> Result<(), String> {
-    elevate(sys, module.subcommand(), on_line)
+    run_as_root(sys, &["module", module.subcommand()], on_line)
 }
 
 /// Runs the uninstallation as root through pkexec and streams its output.
 pub fn run_elevated_uninstall(sys: &Sys, on_line: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
-    elevate(sys, "uninstall", on_line)
+    run_as_root(sys, &["module", "uninstall"], on_line)
 }
 
-fn elevate(sys: &Sys, subcommand: &str, on_line: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+/// Runs this launcher with `arguments` as root through pkexec and streams its output.
+pub fn run_as_root(
+    sys: &Sys,
+    arguments: &[&str],
+    on_line: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
     let pkexec = sys.which("pkexec").ok_or(
         "pkexec (polkit) is needed to ask for the password. Run the steps with sudo instead.",
     )?;
     let mut command = Command::new(pkexec);
-    command.arg(&sys.exe).args(["module", subcommand]);
+    command.arg(&sys.exe).args(arguments);
     let status = cmd::stream(&mut command, on_line)?;
     match status.code() {
         Some(0) => Ok(()),
         Some(PKEXEC_DISMISSED) => Err("The authentication was cancelled.".into()),
         Some(PKEXEC_REFUSED) => Err(
-            "polkit refused to run the installation. Is a polkit authentication agent running?"
-                .into(),
+            "polkit refused to run the command. Is a polkit authentication agent running?".into(),
         ),
-        _ => Err(format!("The {subcommand} failed ({status}).")),
+        _ => Err(format!(
+            "The {} failed ({status}).",
+            arguments.last().unwrap_or(&"command")
+        )),
     }
 }
 
@@ -1049,6 +1086,7 @@ mod tests {
             native_xcr0: || Some(0x2e7),
             arm_check: |_, _| Ok(()),
             steamos_modules: &[],
+            github_url: String::new(),
         }
     }
 
@@ -1431,6 +1469,44 @@ mod tests {
         );
         assert!(installed_for_running_kernel(&sys, Module::Policy));
         assert!(!plan(&sys, Module::Policy).contains(&Step::LocalBuild));
+    }
+
+    #[test]
+    fn the_boot_services_launcher_copy_follows_the_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut sys = ostree("install-copy");
+        write(&sys, "opt/pingu-launcher", "new launcher");
+        sys.exe = sys.root.join("opt/pingu-launcher");
+        let copy = sys.root.join("var/lib/pingu-runtime/pingu-launcher");
+        // `module install` makes the copy; before that there is nothing to refresh.
+        assert!(launcher_copy(&sys).is_none() && !launcher_copy_stale(&sys));
+        assert_eq!(refresh_launcher_copy(&sys), Ok(false));
+        assert!(!copy.exists());
+
+        write(&sys, "var/lib/pingu-runtime/pingu-launcher", "old launcher");
+        assert!(launcher_copy_stale(&sys));
+        assert_eq!(refresh_launcher_copy(&sys), Ok(true));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "new launcher");
+        assert_eq!(
+            fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert!(!launcher_copy_stale(&sys));
+        assert_eq!(refresh_launcher_copy(&sys), Ok(false));
+    }
+
+    #[test]
+    fn only_ostree_images_have_a_launcher_copy() {
+        let mut sys = machine("install-copy-plain");
+        write(&sys, "opt/pingu-launcher", "new launcher");
+        write(&sys, "var/lib/pingu-runtime/pingu-launcher", "old launcher");
+        sys.exe = sys.root.join("opt/pingu-launcher");
+        assert!(launcher_copy(&sys).is_none() && !launcher_copy_stale(&sys));
+        assert_eq!(refresh_launcher_copy(&sys), Ok(false));
+        assert_eq!(
+            fs::read_to_string(sys.root.join("var/lib/pingu-runtime/pingu-launcher")).unwrap(),
+            "old launcher"
+        );
     }
 
     #[test]
