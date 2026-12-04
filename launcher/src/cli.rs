@@ -31,6 +31,7 @@ Options:
                        $XDG_DATA_HOME/pingu-runtime, then ~/.local/share/pingu-runtime)
   --runtime MODE       auto (default), always or never: whether the private runtime is required
   -h, --help           Show this help
+  -V, --version        Show the version
 
 Tools:
   self-update          Download the latest release of the launcher and replace this binary
@@ -133,6 +134,7 @@ pub enum Parsed {
         tool: Tool,
     },
     Help,
+    Version,
     Error(String),
 }
 
@@ -263,6 +265,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Parsed {
             "--check" => options.check = true,
             "--ui" => options.force_ui = true,
             "-h" | "--help" => return Parsed::Help,
+            "-V" | "--version" => return Parsed::Version,
             "--data-dir" => match args.next() {
                 Some(value) => options.data_dir = Some(PathBuf::from(value)),
                 None => return Parsed::Error("--data-dir needs a value".into()),
@@ -358,6 +361,16 @@ mod tests {
         let options = run(&["--data-dir=/a", "--runtime", "never"]);
         assert_eq!(options.data_dir, Some(PathBuf::from("/a")));
         assert_eq!(options.runtime, RuntimeMode::Never);
+    }
+
+    #[test]
+    fn the_version_is_an_option_and_not_part_of_a_command() {
+        assert!(matches!(parse(words(&["--version"])), Parsed::Version));
+        assert!(matches!(parse(words(&["-V"])), Parsed::Version));
+        let options = run(&["--", "--version"]);
+        assert_eq!(options.command, ["--version"]);
+        let options = run(&["umu-run", "--version"]);
+        assert_eq!(options.command, ["umu-run", "--version"]);
     }
 
     #[test]

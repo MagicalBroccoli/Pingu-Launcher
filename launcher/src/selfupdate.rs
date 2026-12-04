@@ -4,8 +4,10 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -21,6 +23,11 @@ pub const TITLE: &str = "Pingu Launcher";
 /// The release this binary was built from.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Every build carries its version in its data as `\0pingu-launcher-version=<version>\0`, which
+/// `binary_version` finds in the file of any build.
+const MARKER_NAME: &[u8] = b"pingu-launcher-version=";
+static MARKER: &str = concat!("\0pingu-launcher-version=", env!("CARGO_PKG_VERSION"), "\0");
+
 const REPOSITORY: &str = "MagicalBroccoli/Pingu-Launcher";
 const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
 const MAX_DOWNLOAD: u64 = 256 << 20;
@@ -35,9 +42,6 @@ struct Record {
     check_for_updates: Option<bool>,
     /// The newest release a lookup found.
     latest: Option<String>,
-    /// The release that was installed over this binary. The running process still is the old one,
-    /// so this keeps the offer from coming back before the next start.
-    installed: Option<String>,
     /// When the latest release was looked up, in seconds since the epoch.
     checked: u64,
 }
@@ -60,7 +64,6 @@ fn read_record(home: &Home) -> Record {
     Record {
         check_for_updates: value["check_for_updates"].as_bool(),
         latest: text("latest"),
-        installed: text("installed"),
         checked: value["checked"].as_u64().unwrap_or(0),
     }
 }
@@ -73,9 +76,6 @@ fn write_record(home: &Home, record: &Record) -> Result<(), Failure> {
     }
     if let Some(latest) = &record.latest {
         value["latest"] = json!(latest);
-    }
-    if let Some(installed) = &record.installed {
-        value["installed"] = json!(installed);
     }
     assets::install(&path, value.to_string().as_bytes(), 0o644)
         .map(drop)
@@ -135,10 +135,55 @@ fn running_tag() -> String {
     format!("v{VERSION}")
 }
 
-fn is_newer_than_running(tag: &str) -> bool {
-    match (parse_version(tag), parse_version(VERSION)) {
-        (Some(latest), Some(running)) => is_newer(&latest, &running),
+/// Whether release `tag` comes after `than`; a tag that is no version is never newer.
+fn tag_is_newer(tag: &str, than: &str) -> bool {
+    match (parse_version(tag), parse_version(than)) {
+        (Some(latest), Some(older)) => is_newer(&latest, &older),
         _ => false,
+    }
+}
+
+/// This build's version, read back from its marker, which keeps the marker in the binary.
+pub fn embedded_version() -> &'static str {
+    std::hint::black_box(MARKER)
+        .trim_matches('\0')
+        .strip_prefix("pingu-launcher-version=")
+        .unwrap_or(VERSION)
+}
+
+/// The version stored in the executable at `path`, whichever build it is; None when it has none.
+pub fn binary_version(path: &Path) -> Option<String> {
+    let mut data = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_DOWNLOAD)
+        .read_to_end(&mut data)
+        .ok()?;
+    let mut offset = 0;
+    while let Some(found) = data[offset..]
+        .iter()
+        .position(|&byte| byte == MARKER_NAME[0])
+    {
+        offset += found;
+        // The text of the code that searches is in the binary too, so only a complete marker counts.
+        if let Some(tail) = data[offset..].strip_prefix(MARKER_NAME)
+            && let Some(end) = tail.iter().position(|&byte| byte == 0)
+            && let Ok(version) = std::str::from_utf8(&tail[..end])
+            && parse_version(version).is_some()
+        {
+            return Some(version.to_string());
+        }
+        offset += 1;
+    }
+    None
+}
+
+/// The version installed at the path of this binary: the running one, or a newer one that another
+/// process replaced the file with since this one started.
+fn installed_tag(sys: &Sys) -> String {
+    match binary_version(&sys.exe) {
+        Some(found) if tag_is_newer(&found, VERSION) => format!("v{found}"),
+        _ => running_tag(),
     }
 }
 
@@ -162,20 +207,19 @@ pub fn update_command(sys: &Sys) -> String {
     format!("{sudo}{} self-update", shell_quote(&sys.exe))
 }
 
-/// A newer release than this binary, as found by an earlier start; reads the data directory only.
-/// Nothing is offered unless the user allowed the lookups.
-pub fn available_update(home: &Home) -> Option<Update> {
+/// A newer release than the one installed at the path of this binary, as found by an earlier start;
+/// reads the data directory and the binary only. Nothing is offered unless the user allowed the
+/// lookups.
+pub fn available_update(sys: &Sys, home: &Home) -> Option<Update> {
     let record = read_record(home);
     if record.check_for_updates != Some(true) {
         return None;
     }
     let latest = record.latest?;
-    (is_newer_than_running(&latest) && record.installed.as_deref() != Some(latest.as_str())).then(
-        || Update {
-            installed: running_tag(),
-            latest,
-        },
-    )
+    tag_is_newer(&latest, &installed_tag(sys)).then(|| Update {
+        installed: running_tag(),
+        latest,
+    })
 }
 
 /// Asks GitHub for the latest release and records it for the window to offer. Nothing is
@@ -221,7 +265,7 @@ pub fn answer_update_checks(sys: &Sys, home: &Home, allowed: bool) -> Result<Str
         );
     }
     Ok(match lookup(sys, home) {
-        Ok(()) => match available_update(home) {
+        Ok(()) => match available_update(sys, home) {
             Some(update) => format!(
                 "Update checks are on. {TITLE} {} is available.",
                 update.latest
@@ -314,19 +358,19 @@ fn download(sys: &Sys, tag: &str) -> Result<Vec<u8>, Failure> {
     Ok(binary)
 }
 
-/// Compares this binary with the latest release and, when that is newer, downloads it and replaces
-/// the running executable atomically. A release that is not newer is never installed. Returns the
-/// outcome and the latest release tag, which is not the running one when nothing was installed.
+/// Compares the executable at the path of this binary with the latest release and, when that is
+/// newer, downloads it and replaces the executable atomically. A release that is not newer is never
+/// installed. Returns the outcome and the latest release tag, which is not the installed one when
+/// nothing was installed.
 fn install_latest(sys: &Sys) -> Result<(Outcome, String), Failure> {
     let tag = github::latest_tag(sys, REPOSITORY, TITLE)?;
-    let previous = running_tag();
-    let Some(latest) = parse_version(&tag) else {
+    let previous = installed_tag(sys);
+    if parse_version(&tag).is_none() {
         return Err(Failure::Network(format!(
             "The latest {TITLE} release has no version number ({tag})."
         )));
-    };
-    let running = parse_version(VERSION).unwrap_or_default();
-    if !is_newer(&latest, &running) {
+    }
+    if !tag_is_newer(&tag, &previous) {
         let outcome = Outcome {
             tag: previous.clone(),
             previous,
@@ -348,7 +392,8 @@ fn install_latest(sys: &Sys) -> Result<(Outcome, String), Failure> {
     Ok((outcome, tag))
 }
 
-/// The update as the user: refused up front where the binary needs root, and recorded in the data directory.
+/// The update as the user: refused up front where the binary needs root, and the latest release is
+/// recorded in the data directory.
 pub fn refresh(sys: &Sys, home: &Home) -> Result<Outcome, Failure> {
     if needs_root(sys) {
         return Err(Failure::Local(format!(
@@ -361,9 +406,6 @@ pub fn refresh(sys: &Sys, home: &Home) -> Result<Outcome, Failure> {
     let mut record = read_record(home);
     record.latest = Some(latest);
     record.checked = now();
-    if outcome.changed {
-        record.installed = Some(outcome.tag.clone());
-    }
     let _ = write_record(home, &record);
     Ok(outcome)
 }
@@ -382,14 +424,8 @@ pub fn update_with_prompt(
     on_line: &(dyn Fn(&str) + Sync),
 ) -> Result<(), String> {
     if needs_root(sys) {
-        let offered = available_update(home);
-        install::run_as_root(sys, &["self-update"], on_line)?;
-        if let Some(update) = offered {
-            let mut record = read_record(home);
-            record.installed = Some(update.latest);
-            let _ = write_record(home, &record);
-        }
-        return Ok(());
+        // The offer ends by itself: the file now holds the new version.
+        return install::run_as_root(sys, &["self-update"], on_line);
     }
     let outcome = refresh(sys, home).map_err(|failure| failure.to_string())?;
     on_line(&outcome.describe());

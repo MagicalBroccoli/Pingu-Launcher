@@ -49,11 +49,16 @@ The launcher replaces itself from the releases of its own repository, and only w
   alone shows it. The answer and what the lookups found are kept in `launcher.json` in the
   data directory.
 - With the lookups on, a start looks up the latest release at most every six hours and records
-  its tag. When it is newer than the running launcher, starting a game opens the window even
-  though everything is ready, with the headline **Update available** and an **Update** button
-  on the card; **Launch** starts the game with the installed version. The window opens at every
-  start until the update is installed. Without a display the game starts as it is and a line
-  on stderr says so; `--check` lists the update on the card. An unreachable GitHub is ignored.
+  its tag. When it is newer than the launcher installed at the path of the binary, starting a
+  game opens the window even though everything is ready, with the headline **Update available**
+  and an **Update** button on the card; **Launch** starts the game with the installed version.
+  The window opens at every start until the update is installed. Without a display the game
+  starts as it is and a line on stderr says so; `--check` lists the update on the card. An
+  unreachable GitHub is ignored.
+- Every build carries its version in the executable (`pingu-launcher --version` prints it), and
+  the launcher reads the version of the file at its own path instead of keeping a record of
+  what was installed. So the offer ends as soon as that file is the new release, whoever replaced
+  it, while another copy of the launcher with an older version still gets the offer.
 - `pingu-launcher self-update` (or the button) works whatever the answer is. It downloads
   `pingu-launcher-<version>-x86_64` and its `.sha256` file, refuses a file that does not match
   the checksum or is no executable, and moves the verified file over the running binary. A
@@ -65,8 +70,8 @@ The launcher replaces itself from the releases of its own repository, and only w
   runs as you. Where you cannot (`/usr/local/bin`, `/opt`), the button asks for your password
   through `pkexec` and the root process looks up and downloads the release itself, without your
   proxy settings; on the command line `self-update` stops and names
-  `sudo pingu-launcher self-update`. Root records nothing in your data directory, so the window
-  withdraws the offer itself. A read-only directory (`/usr` on ostree) cannot be updated at all.
+  `sudo pingu-launcher self-update`. A read-only directory (`/usr` on ostree) cannot be
+  updated at all.
 - The running process keeps the old version, so start the launcher again afterwards.
 - On ostree images the boot service runs its own copy in `/var/lib/pingu-runtime`, made by
   `module install`. After an update the button refreshes it through `pkexec`, as root does

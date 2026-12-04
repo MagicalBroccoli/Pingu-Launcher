@@ -262,7 +262,7 @@ pub fn run_all(sys: &Sys, home: &Home, mode: RuntimeMode, detection: &Detection)
     let notice = match selfupdate::update_checks(home) {
         UpdateChecks::Undecided => Some(Notice::Question),
         UpdateChecks::Off => None,
-        UpdateChecks::On => selfupdate::available_update(home).map(Notice::Update),
+        UpdateChecks::On => selfupdate::available_update(sys, home).map(Notice::Update),
     };
     checks.extend(notice.as_ref().map(|notice| launcher_card(sys, notice)));
     let runtime = plan.policy.then(|| runtime::detect(sys, home, mode));

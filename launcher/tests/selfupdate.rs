@@ -17,8 +17,13 @@ use sha2::{Digest, Sha256};
 use common::{Fixture, Reply, Server, closed_port};
 
 const REPOSITORY: &str = "MagicalBroccoli/Pingu-Launcher";
-const RUNNING_BINARY: &str = "\x7fELF the running launcher";
-const NEW_BINARY: &[u8] = b"\x7fELF the new launcher";
+/// Stand-ins for executables: the marker is how a build carries its version.
+const RUNNING_BINARY: &str = concat!(
+    "\x7fELF the running launcher\0pingu-launcher-version=",
+    env!("CARGO_PKG_VERSION"),
+    "\0"
+);
+const NEW_BINARY: &[u8] = b"\x7fELF the new launcher\0pingu-launcher-version=999.0.0\0";
 /// A release that is newer than any this crate will ever be.
 const NEWER: &str = "v999.0.0";
 
@@ -110,7 +115,10 @@ fn record(fixture: &Fixture) -> String {
 fn a_start_records_a_newer_release_without_installing_it() {
     let (fixture, server) = online("self-offer");
     publish(&server, NEWER, NEW_BINARY);
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
     assert!(card(&fixture).is_none());
 
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
@@ -119,7 +127,7 @@ fn a_start_records_a_newer_release_without_installing_it() {
     assert_eq!(server.requests(), [latest_path()]);
     assert_eq!(installed(&fixture), RUNNING_BINARY.as_bytes());
     assert_eq!(
-        selfupdate::available_update(&fixture.home),
+        selfupdate::available_update(&fixture.sys, &fixture.home),
         Some(Update {
             installed: running(),
             latest: NEWER.into()
@@ -165,10 +173,13 @@ fn a_lookup_is_repeated_only_after_a_while() {
         "launcher.json",
         r#"{"check_for_updates": true, "latest": "v0.0.1", "checked": 0}"#,
     );
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
     assert_eq!(server.requests().len(), 2);
-    assert!(selfupdate::available_update(&fixture.home).is_some());
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
 }
 
 #[test]
@@ -178,7 +189,11 @@ fn the_running_or_an_older_release_is_no_update() {
         publish(&server, &tag, NEW_BINARY);
         fixture.update_checks(true);
         selfupdate::look_for_update(&fixture.sys, &fixture.home);
-        assert_eq!(selfupdate::available_update(&fixture.home), None, "{tag}");
+        assert_eq!(
+            selfupdate::available_update(&fixture.sys, &fixture.home),
+            None,
+            "{tag}"
+        );
         assert!(card(&fixture).is_none(), "{tag}");
     }
 }
@@ -191,7 +206,10 @@ fn an_unreachable_or_refusing_github_is_ignored_by_a_start() {
     fixture.sys.github_url = closed_port();
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
     assert!(!record(&fixture).contains("latest"));
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
 
     // An offer from an earlier start stays.
     fixture.write_data(
@@ -199,7 +217,7 @@ fn an_unreachable_or_refusing_github_is_ignored_by_a_start() {
         &format!(r#"{{"check_for_updates": true, "latest": "{NEWER}", "checked": 0}}"#),
     );
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
-    assert!(selfupdate::available_update(&fixture.home).is_some());
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
 }
 
 #[test]
@@ -249,7 +267,10 @@ fn only_a_request_replaces_the_binary() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(files, ["pingu-launcher"]);
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
     assert!(card(&fixture).is_none());
     // The window no longer opens for it at the next start.
     assert_eq!(fixture.report().notice, None);
@@ -273,17 +294,61 @@ fn a_release_that_is_not_newer_is_never_installed() {
 }
 
 #[test]
+fn the_installed_file_decides_whether_an_offer_stands() {
+    let (fixture, _) = online("self-file-version");
+    fixture.write_data(
+        "launcher.json",
+        &format!(r#"{{"check_for_updates": true, "latest": "{NEWER}", "checked": 0}}"#),
+    );
+    let offer = |content: &str| {
+        fixture.write("install/pingu-launcher", content);
+        selfupdate::available_update(&fixture.sys, &fixture.home)
+    };
+    // A copy of the launcher that is an older version, whatever else shares the data directory.
+    assert!(offer("\x7fELF old\0pingu-launcher-version=0.0.1\0").is_some());
+    // The file was replaced with the release, by another process or by this one's own update,
+    // although this process still is the old version.
+    assert_eq!(offer("\x7fELF new\0pingu-launcher-version=999.0.0\0"), None);
+    // A file without a usable version says nothing, so the offer stands.
+    assert!(offer("\x7fELF unknown").is_some());
+    assert!(offer("\x7fELF\0pingu-launcher-version=1.2.3").is_some());
+}
+
+#[test]
+fn a_version_is_read_from_the_marker_of_any_build() {
+    let (fixture, _) = online("self-marker");
+    let read = |content: &[u8]| {
+        fs::write(exe(&fixture), content).unwrap();
+        selfupdate::binary_version(&exe(&fixture))
+    };
+    assert_eq!(
+        read(b"\x7fELF\0pingu-launcher-version=1.2.3\0tail").as_deref(),
+        Some("1.2.3")
+    );
+    // The text of the search itself and anything that is no complete version do not count.
+    let noise = b"pingu-launcher-version= pingu-launcher-version=x\0 pingu-launcher-version=1.2\0";
+    assert_eq!(read(noise).as_deref(), Some("1.2"));
+    assert_eq!(read(b"pingu-launcher-version=1.2.3"), None);
+    assert_eq!(read(b"nothing here"), None);
+    fs::remove_file(exe(&fixture)).unwrap();
+    assert_eq!(selfupdate::binary_version(&exe(&fixture)), None);
+}
+
+#[test]
 fn a_request_withdraws_an_offer_that_is_gone() {
     let (fixture, server) = online("self-withdrawn");
     fixture.write_data(
         "launcher.json",
         &format!(r#"{{"check_for_updates": true, "latest": "{NEWER}", "checked": 0}}"#),
     );
-    assert!(selfupdate::available_update(&fixture.home).is_some());
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
     // The release was pulled, so the latest one is the running one again.
     publish(&server, &running(), NEW_BINARY);
     selfupdate::refresh(&fixture.sys, &fixture.home).unwrap();
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
 }
 
 #[test]
@@ -487,8 +552,16 @@ fn the_window_asks_pkexec_where_the_binary_needs_root() {
     let (fixture, server) = online("self-prompt-root");
     publish(&server, NEWER, NEW_BINARY);
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
-    assert!(selfupdate::available_update(&fixture.home).is_some());
-    fake_pkexec(&fixture, 0);
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
+    // The stand-in does what the root process does: it puts the release in place of the binary.
+    fs::write(fixture.root.join("release.bin"), NEW_BINARY).unwrap();
+    fixture.script(
+        "bin/pkexec",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {0}/pkexec.args\ncat {0}/release.bin > \"$1\"\necho prompted\n",
+            fixture.root.display()
+        ),
+    );
 
     set_directory_mode(&fixture, 0o555);
     let (result, lines) = update_in_window(&fixture);
@@ -498,9 +571,13 @@ fn the_window_asks_pkexec_where_the_binary_needs_root() {
     let exe = exe(&fixture).to_string_lossy().into_owned();
     assert_eq!(pkexec_arguments(&fixture), [exe.as_str(), "self-update"]);
     assert_eq!(lines, ["prompted"]);
-    // The root process does the download, and the offer is withdrawn once it succeeded.
+    // The root process does the download, and the offer ends because the file holds the release.
     assert_eq!(server.requests().len(), 1);
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(installed(&fixture), NEW_BINARY);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
 }
 
 #[test]
@@ -518,7 +595,7 @@ fn a_refused_prompt_keeps_the_offer() {
     set_directory_mode(&fixture, 0o755);
 
     assert_eq!(result.unwrap_err(), "The authentication was cancelled.");
-    assert!(selfupdate::available_update(&fixture.home).is_some());
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
     assert_eq!(installed(&fixture), RUNNING_BINARY.as_bytes());
 }
 
@@ -615,7 +692,10 @@ fn nothing_contacts_github_until_the_user_allows_it() {
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
     assert!(server.requests().is_empty());
     assert!(!fixture.home.launcher_record().exists());
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
 
     // The report asks on a card that counts as ready and forces nothing, but the window opens for
     // it when a game is started.
@@ -637,13 +717,16 @@ fn a_refusal_keeps_the_launcher_quiet_and_withdraws_an_offer() {
     let (fixture, server) = online("self-declined");
     publish(&server, NEWER, NEW_BINARY);
     selfupdate::look_for_update(&fixture.sys, &fixture.home);
-    assert!(selfupdate::available_update(&fixture.home).is_some());
+    assert!(selfupdate::available_update(&fixture.sys, &fixture.home).is_some());
     assert_eq!(server.requests().len(), 1);
 
     let message = selfupdate::answer_update_checks(&fixture.sys, &fixture.home, false).unwrap();
     assert!(message.contains("are off"), "{message}");
     assert_eq!(selfupdate::update_checks(&fixture.home), UpdateChecks::Off);
-    assert_eq!(selfupdate::available_update(&fixture.home), None);
+    assert_eq!(
+        selfupdate::available_update(&fixture.sys, &fixture.home),
+        None
+    );
     assert!(card(&fixture).is_none());
     assert_eq!(fixture.report().notice, None);
 

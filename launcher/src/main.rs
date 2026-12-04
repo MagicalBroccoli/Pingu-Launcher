@@ -29,6 +29,10 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Parsed::Version => {
+            println!("pingu-launcher {}", selfupdate::embedded_version());
+            return ExitCode::SUCCESS;
+        }
         Parsed::Error(message) => {
             eprintln!("pingu-launcher: {message}\n\n{USAGE}");
             return ExitCode::from(2);
