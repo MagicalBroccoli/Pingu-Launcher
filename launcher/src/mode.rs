@@ -128,6 +128,8 @@ pub fn game_dirs(sys: &Sys, command: &[String]) -> Vec<PathBuf> {
             && let Some(parent) = path.parent()
         {
             candidates.push(parent.to_path_buf());
+            // A launcher stub such as steam/PBZ.exe sits beside the tree of the real game.
+            candidates.push(parent.join("../platform"));
         }
     }
     // The working directory is only a fallback; Lutris and Steam normally start in the game

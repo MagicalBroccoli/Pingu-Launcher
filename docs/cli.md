@@ -26,7 +26,8 @@ The game decides what is required:
   show when XCR0 is not 7 ("Run specifically the included VBS.cmd", the message `pingu-hook`
   recognizes them by; Phantom Blade Zero is one). Then real XCR0 = 7 comes through
   `pingu_policy`, the companion Proton and, on AVX-512 optimized hosts, the private runtime.
-  The launcher looks for the dll like it does for the mode and reads it. It does not look for
+  The launcher looks for the dll like it does for the mode (also in `../platform` beside a
+  launcher stub such as `steam/PBZ.exe`) and reads it. It does not look for
   `XGETBV`: the C runtime in every `artifact.dll` executes it, so it says nothing.
   `--mode artifact` reads the dll too, and `PINGU_VBS20=1` or `0` overrides the result (the
   same variable selects the VBS generation of `pingu-hook`). Every other game starts as it is,

@@ -222,6 +222,28 @@ fn pingu_vbs20_overrides_what_the_artifact_dll_says() {
 }
 
 #[test]
+fn a_launcher_stub_finds_the_artifact_dll_of_the_tree_beside_it() {
+    let fixture = Fixture::healthy("mode-stub");
+    let game = game_dir(&fixture, "stub-game");
+    fs::create_dir_all(game.join("steam")).unwrap();
+    fs::create_dir_all(game.join("platform/steam")).unwrap();
+    fs::write(game.join("steam/Stub.exe"), "").unwrap();
+    let mut dll = b"MZ".to_vec();
+    dll.extend(VBS_CHECK);
+    fs::write(game.join("platform/steam/artifact.dll"), dll).unwrap();
+
+    let stub = game.join("steam/Stub.exe").to_string_lossy().into_owned();
+    let detection = detect(&fixture, &["umu-run", &stub]);
+    assert_eq!(detection.mode, GameMode::Artifact);
+    assert_eq!(detection.hiding, Hiding::Needed);
+    assert!(
+        detection.note.contains("platform/steam/artifact.dll"),
+        "{}",
+        detection.note
+    );
+}
+
+#[test]
 fn executable_argument_and_working_directory_are_searched() {
     let mut fixture = Fixture::healthy("mode-sources");
     let exe_dir = game_dir(&fixture, "by-exe");
