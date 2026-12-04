@@ -166,6 +166,17 @@ about 150 KB per kernel build. `STEAMOS_ARGS="--series 618 --repo jupiter-3.10"`
 series and channel (`jupiter-3.9` is stable, `jupiter-3.10` beta, `jupiter-main` the development channel; all three are built by default). The script needs only Python's standard library, `tar` with zstd
 support, `make` and the kernel's compiler, plus QEMU/KVM for the VM gate.
 
+The workflow `.github/workflows/steamos-kernels.yml` runs every day, asks Valve's mirror which
+kernels were built since the last release (`tools/steamos-new-kernels.py`) and opens a pull
+request with one empty commit, `feat(steamos): add support for SteamOS kernel <version>`, for
+each that has no such commit, pull request or branch yet. The commit changes nothing: it puts
+the kernel in the changelog of the next release, whose modules are built for every current
+kernel build anyway. Merge it with rebase or a merge commit, not a squash, and close it to skip a
+kernel. A series that Valve ships but `DEFAULT_SERIES` of `steamos-prebuilt.py` lacks is shown as
+a warning of the run, because no module is built for it until it is added there. The repository
+setting "Allow GitHub Actions to create and approve pull requests" must be on, and a personal
+access token in the secret `PR_TOKEN` makes the CI workflow run on those pull requests.
+
 Version 0.3.0 (0.4.0 only removed the load parameters) passed the VM gate on the current `jupiter-main` kernels
 (2026-11-19, QEMU/KVM on an AMD host with the guest presenting an Intel CPU model):
 neptune 6.8.12, 6.11.11, 6.15.11, 6.16.12, 6.18.53, 7.2.15 and 7.3.1 (GCC 14 to 16,
