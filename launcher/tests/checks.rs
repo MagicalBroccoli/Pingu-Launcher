@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use pingu_launcher::assets::{self, Asset};
 use pingu_launcher::checks::{self, Action, Bootloader, Check, Report, Status};
-use pingu_launcher::mode::GameMode;
+use pingu_launcher::mode::{GameMode, Hiding};
 use pingu_launcher::runtime::{RuntimeMode, RuntimeState};
 
 use common::{Fixture, faulting, narrow_xcr0, no_faulting, titles};
@@ -334,6 +334,72 @@ fn colon_in_the_library_path_is_rejected() {
     fixture.home.root = fixture.root.join("we:ird");
     let check = assert_problem(&fixture.report(), "pingu-hook");
     assert!(check.detail.contains("':'"), "{}", check.detail);
+}
+
+#[test]
+fn another_game_needs_no_restriction_and_no_runtime() {
+    let mut fixture = Fixture::healthy("other-game");
+    avx512_host(&fixture);
+    fixture.remove("sys/module/pingu_policy");
+    fixture.write(
+        "proc/cpuinfo",
+        "vendor_id\t: AuthenticAMD\nflags\t\t: fpu avx512f svm\n",
+    );
+    fixture.sys.cpuid_faulting = faulting;
+    // The native XCR0 is wide and the host is AVX-512 optimized, which only matters for a game that needs AVX-512 hidden.
+    let report = fixture.report_of(GameMode::Artifact, Hiding::NotNeeded);
+    assert!(!report.plan.policy);
+    assert!(report.plan.artifact_path);
+    assert!(report.runtime.is_none());
+    assert_eq!(titles(&report), ["UMIP", "CPUID faulting", "pingu-hook"]);
+    assert!(report.ok(), "{}", checks::render_text(&report));
+    assert!(report.plan.describe().contains("does not ask for XCR0 = 7"));
+
+    let report = fixture.report_of(GameMode::Artifact, Hiding::Needed);
+    assert!(report.plan.policy);
+    assert!(report.runtime.is_some());
+    assert!(titles(&report).contains(&"pingu-policy"));
+    assert!(!report.ok());
+}
+
+#[test]
+fn the_window_without_a_game_shows_the_runtime_for_games_that_need_it() {
+    let fixture = Fixture::healthy("no-game");
+    avx512_host(&fixture);
+    let report = fixture.report_of(GameMode::Artifact, Hiding::Unspecified);
+    assert!(report.plan.policy);
+    let runtime = report.runtime.as_ref().unwrap();
+    assert_eq!(runtime.state, RuntimeState::Missing);
+    let check = report.runtime_check().unwrap();
+    assert_eq!(check.status, Status::Problem);
+    assert!(
+        check
+            .detail
+            .starts_with("Only games that need AVX-512 hidden"),
+        "{}",
+        check.detail
+    );
+    assert!(
+        check.detail.contains("Phantom Blade Zero"),
+        "{}",
+        check.detail
+    );
+    assert!(report.plan.describe().contains("No game was given"));
+    assert!(checks::render_text(&report).contains("Only games that need AVX-512 hidden"));
+
+    // With the game itself the card needs no such remark.
+    let report = fixture.report_of(GameMode::Artifact, Hiding::Needed);
+    let check = report.runtime_check().unwrap();
+    assert!(!check.detail.contains("Only games"), "{}", check.detail);
+    assert!(
+        check
+            .detail
+            .contains("so the game needs the generic runtime")
+    );
+
+    // Legacy mode has no restriction whatever the game.
+    let report = fixture.report_of(GameMode::Legacy, Hiding::Unspecified);
+    assert!(report.runtime_check().is_none() && !report.plan.policy);
 }
 
 #[test]

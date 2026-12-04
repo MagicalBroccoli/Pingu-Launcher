@@ -20,10 +20,26 @@ when everything is ready. `--mode legacy` checks for games that only need the ho
 Without `--mode` the launcher scans the game directory for `artifact.dll`. Kernel and
 boot changes need a reboot.
 
+The game decides what is required:
+
+- A game needs AVX-512 hidden when its `artifact.dll` carries the check that VBS 2.0 releases
+  show when XCR0 is not 7 ("Run specifically the included VBS.cmd", the message `pingu-hook`
+  recognizes them by; Phantom Blade Zero is one). Then real XCR0 = 7 comes through
+  `pingu_policy`, the companion Proton and, on AVX-512 optimized hosts, the private runtime.
+  The launcher looks for the dll like it does for the mode and reads it. It does not look for
+  `XGETBV`: the C runtime in every `artifact.dll` executes it, so it says nothing.
+  `--mode artifact` reads the dll too, and `PINGU_VBS20=1` or `0` overrides the result (the
+  same variable selects the VBS generation of `pingu-hook`). Every other game starts as it is,
+  and an Artifact game of that kind runs on the Artifact path with the VBS 1.9 CPU, which
+  needs no restriction.
+- Without a command nothing is known about the game, so the checks show the requirements
+  of a game that needs AVX-512 hidden and the private runtime card says that only such
+  games need it.
+
 ## Build And Select A Runtime
 
-Only on hosts with AVX-512 packages. The window's **Generate runtime** button does
-this, or:
+Only for games that need AVX-512 hidden, and only on hosts with AVX-512 packages. The window's
+**Generate runtime** button does this, or:
 
 ```sh
 pingu-launcher runtime provision            # or --gpu amd / --gpu intel
@@ -57,7 +73,7 @@ refuses to load the module with its options. When an older version is loaded,
 `pingu-launcher --check` lists the update steps.
 
 The module does three jobs, each only where the machine needs it: the exact XCR0
-restriction (CPUs whose XCR0 is wider than 7), the real `SGDT`/`SIDT` limits while UMIP
+restriction (CPUs whose XCR0 is wider than 7; only games that need AVX-512 hidden need it), the real `SGDT`/`SIDT` limits while UMIP
 is active (no `clearcpuid=umip`), and CPUID faulting on AMD CPUs without it. It is the
 module that `--check` asks for whenever one of these is needed, in Legacy mode too.
 
@@ -177,6 +193,8 @@ module refuses to start ("SVM already enabled"). `module export-cpuid` and
 ## Starting Games
 
 The launcher is a command prefix: it receives the game's command, wraps it and runs it.
+Only a game that needs AVX-512 hidden is wrapped in a companion Proton (and so needs the original
+Proton and the layouts below); every other game runs as it is, with the preload library added.
 
 - **Lutris** starts the game through `umu-run`. Set the prefix to the full path of
   `pingu-launcher` and do not append `%command%`. The launcher finds the original Proton
@@ -212,7 +230,8 @@ reset or migrate your existing prefix.
 | `PINGU_RUNTIME_DIR` | Data directory instead of `~/.local/share/pingu-runtime` |
 | `PINGU_HOOK_VARIANT` | Use `variants/pingu-hook.<name>.so` of the data directory instead of the built-in library |
 
-The launcher sets `PINGU_HOOK_PATH=artifact` in Artifact mode when XCR0 is or will be 7.
+The launcher sets `PINGU_HOOK_PATH=artifact` in Artifact mode, except for a game that needs
+AVX-512 hidden when XCR0 is not and will not be 7.
 It also sets `PINGU_LAUNCHER` to its own path: when a game loads `artifact.dll`
 without Artifact mode (the scan missed it, so the launch was passed through
 unwrapped), `pingu-hook` writes a stderr line and asks that binary to show a
@@ -223,7 +242,7 @@ stderr line is the authoritative message.
 
 | Variable | Effect |
 |---|---|
-| `PINGU_HOOK_PATH` | `reflex` (default) or `artifact` selects the compatibility path of the process and all its children. `reflex` is the Reflex/Denuvo protocol; `artifact` is the Artifact VBS 1.9/2.0 protocol and needs XCR0 = 7 |
+| `PINGU_HOOK_PATH` | `reflex` (default) or `artifact` selects the compatibility path of the process and all its children. `reflex` is the Reflex/Denuvo protocol; `artifact` is the Artifact VBS 1.9/2.0 protocol (VBS 2.0 needs XCR0 = 7) |
 | `PINGU_DEBUG`, `PINGU_LOG` | Debug logging and its log file |
 | `PINGU_WIN32U_FREE_GUARD` | `1` works around a Wine `win32u` double free |
 
@@ -238,7 +257,7 @@ Artifact path only:
 
 | Variable | Effect |
 |---|---|
-| `PINGU_VBS20` | `1` forces VBS 2.0 mode, `0` forces VBS 1.9; the mode is detected from the game's `artifact.dll` otherwise |
+| `PINGU_VBS20` | `1` forces VBS 2.0 mode, `0` forces VBS 1.9; the mode is detected from the game's `artifact.dll` otherwise. The launcher reads it too, to decide whether the game needs AVX-512 hidden |
 | `PINGU_RESOLVER_BRIDGE` | `0` turns off the PE resolver bridge (diagnosis only, Artifact games need it) |
 | `PINGU_SYSCALL_LEAK_TRAP` | `0` turns off the guard against Windows syscalls that slip past Wine's syscall dispatch (diagnosis only) |
 
@@ -262,6 +281,6 @@ hosts with more than 16 CPUs it limits Wine to 16 through `WINE_CPU_TOPOLOGY` (a
   reboot. The data directory (`~/.local/share/pingu-runtime`: hook, runtimes, companion
   Protons) and the launcher itself are not touched; delete them by hand.
 - Game opt-out: remove the launch option/prefix. `AVX2_POLICY=0` keeps only the
-  hook; it does not make the affected game compatible with an unrestricted CPU.
+  hook; it does not make a game that needs AVX-512 hidden compatible with an unrestricted CPU.
 - `AVX2_POLICY=runtime-only` retains the private runtime but skips CPU restriction
   for diagnosis. It cannot remove an inherited active policy.

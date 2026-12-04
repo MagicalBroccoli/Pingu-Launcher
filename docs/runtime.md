@@ -4,6 +4,8 @@ The runtime is generic Arch userspace layered read-only above host libraries.
 Only library and graphics-data directories are overlaid; host packages and
 `/usr/bin` are unchanged. NVIDIA's proprietary driver remains host-supplied to
 match its kernel module. AMD and Intel use Mesa/RADV or Mesa/ANV profiles.
+The launcher only uses the runtime for games that need AVX-512 hidden (VBS 2.0 releases such
+as Phantom Blade Zero).
 
 `pingu-launcher runtime` uses a private pacman database to resolve complete
 package dependencies, then verifies package signatures and SHA-256 hashes.

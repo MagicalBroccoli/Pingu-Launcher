@@ -12,7 +12,7 @@ use flate2::{Compression, Crc};
 use pingu_launcher::assets;
 use pingu_launcher::checks;
 use pingu_launcher::home::Home;
-use pingu_launcher::mode::{Detection, GameMode};
+use pingu_launcher::mode::{Detection, GameMode, Hiding};
 use pingu_launcher::runtime::RuntimeMode;
 use pingu_launcher::sys::Sys;
 use pingu_launcher::ui::{MainWindow, apply_report};
@@ -128,6 +128,7 @@ fn main() {
     let (sys, home) = machine(&root);
     let detection = Detection {
         mode: GameMode::Artifact,
+        hiding: Hiding::Needed,
         note: String::new(),
     };
     let mut report = checks::run_all(&sys, &home, RuntimeMode::Auto, &detection);

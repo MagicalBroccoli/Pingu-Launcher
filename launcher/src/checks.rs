@@ -4,7 +4,7 @@ use crate::assets;
 use crate::home::Home;
 use crate::hook;
 use crate::install::{self, Module};
-use crate::mode::{Detection, GameMode};
+use crate::mode::{Detection, GameMode, Hiding};
 use crate::runtime::{self, RuntimeInfo, RuntimeMode};
 use crate::sys::{CpuInfo, Sys, shell_quote};
 
@@ -81,14 +81,17 @@ impl Check {
     }
 }
 
-/// What this launch needs, decided by the game mode and the kernel's native XCR0.
+/// What this launch needs, decided by the game mode, whether the game needs AVX-512 hidden and the
+/// kernel's native XCR0.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub mode: GameMode,
+    pub hiding: Hiding,
     pub native_xcr0: Option<u64>,
     /// Whether the XCR0 restriction (module, runtime) is used.
     pub policy: bool,
-    /// pingu-hook's Artifact path (`PINGU_HOOK_PATH=artifact`), which needs XCR0 to be 7 at run time.
+    /// pingu-hook's Artifact path (`PINGU_HOOK_PATH=artifact`); a VBS 2.0 release needs XCR0 to be 7
+    /// at run time there.
     pub artifact_path: bool,
     policy_disabled: bool,
 }
@@ -98,19 +101,32 @@ impl Plan {
         let native_xcr0 = (sys.native_xcr0)();
         let policy_disabled = sys.env("AVX2_POLICY") == Some("0");
         let artifact = detection.mode == GameMode::Artifact;
-        let policy = artifact && native_xcr0 != Some(7) && !policy_disabled;
+        // Without a game the requirements of one that needs AVX-512 hidden are shown.
+        let hiding = artifact && matches!(detection.hiding, Hiding::Needed | Hiding::Unspecified);
+        let policy = hiding && native_xcr0 != Some(7) && !policy_disabled;
         Self {
             mode: detection.mode,
+            hiding: detection.hiding,
             native_xcr0,
             policy,
-            artifact_path: artifact && (policy || native_xcr0 == Some(7)),
+            artifact_path: artifact && (!hiding || policy || native_xcr0 == Some(7)),
             policy_disabled,
         }
     }
 
     pub fn describe(&self) -> String {
         let mut text = self.mode.label().to_string();
-        if self.mode == GameMode::Artifact {
+        if self.mode != GameMode::Artifact {
+            return text;
+        }
+        if self.hiding == Hiding::NotNeeded {
+            text.push_str("\nThis game's artifact.dll does not ask for XCR0 = 7 (VBS 2.0 releases such as Phantom Blade Zero do), so it needs neither the pingu-policy restriction nor the private runtime.");
+        } else {
+            let reason = if self.hiding == Hiding::Unspecified {
+                "No game was given, so the requirements of a game that needs AVX-512 hidden (a VBS 2.0 release such as Phantom Blade Zero) are shown."
+            } else {
+                "This game needs real XCR0 = 7 (a VBS 2.0 release)."
+            };
             let xcr0 = self
                 .native_xcr0
                 .map_or_else(|| "unknown".to_string(), |value| format!("{value:#x}"));
@@ -121,10 +137,10 @@ impl Plan {
             } else {
                 "so pingu-policy is not needed"
             };
-            let _ = write!(text, "\nNative XCR0 is {xcr0}, {verdict}.");
-            if self.artifact_path {
-                text.push_str("\npingu-hook's Artifact support active.");
-            }
+            let _ = write!(text, "\n{reason}\nNative XCR0 is {xcr0}, {verdict}.");
+        }
+        if self.artifact_path {
+            text.push_str("\npingu-hook's Artifact support active.");
         }
         text
     }
@@ -143,6 +159,18 @@ pub struct Report {
 impl Report {
     fn runtime_usable(&self) -> bool {
         self.runtime.as_ref().is_none_or(RuntimeInfo::is_usable)
+    }
+
+    /// The private runtime's card. Without a game it says which games need the runtime.
+    pub fn runtime_check(&self) -> Option<Check> {
+        let mut check = self.runtime.as_ref()?.as_check();
+        if self.plan.hiding == Hiding::Unspecified {
+            check.detail = format!(
+                "Only games that need AVX-512 hidden (VBS 2.0 releases such as Phantom Blade Zero) need the private runtime. {}",
+                check.detail
+            );
+        }
+        Some(check)
     }
 
     pub fn ok(&self) -> bool {
@@ -770,7 +798,7 @@ fn policy_module_state(sys: &Sys) -> Check {
 /// Plain-text rendering used by `--check` and when no window can be opened.
 pub fn render_text(report: &Report) -> String {
     let mut text = format!("{}\n\n", report.plan.describe());
-    let runtime = report.runtime.as_ref().map(RuntimeInfo::as_check);
+    let runtime = report.runtime_check();
     for check in report.checks.iter().chain(runtime.iter()) {
         let mark = if check.status == Status::Ok {
             " ok "

@@ -1,9 +1,11 @@
 # Pingu Launcher
 
 Run games that need AVX2 on Linux machines whose CPU, or whose AVX-512 optimized
-host libraries, get in their way. `pingu-launcher` runs a selected Proton/Wine process
-tree with **real XCR0 exactly `0x7`**, while unrelated host processes retain AVX-512. It
-checks the machine, sets up everything the game needs and starts it. The preload
+host libraries, get in their way. `pingu-launcher` checks the machine, sets up everything
+the game needs and starts it. Every game runs under the preload library. A game whose
+`artifact.dll` asks for real XCR0 = 7 (a VBS 2.0 release such as **Phantom Blade Zero**)
+also needs AVX-512 hidden: it runs a selected Proton/Wine process tree with
+**real XCR0 exactly `0x7`** while unrelated host processes retain AVX-512. The preload
 library, the wrapper, the runtime builder and the kernel module sources are all inside
 the one file, so a release is a single binary.
 
@@ -48,7 +50,8 @@ itself:
   and `make` layered with `rpm-ostree` first ([docs/cli.md](docs/cli.md)). The same module handles UMIP and, on AMD CPUs that
   cannot fault CPUID, the CPUID faulting emulation.
 - **Generate runtime** builds the private library runtime on hosts whose packages contain
-  AVX-512 code.
+  AVX-512 code. Only games that need AVX-512 hidden need it: the window shows the card when
+  no game is given and says so.
 - A **Deprecated setup** card appears when the previous setup is still there (the
   `cpuid_fault_emulation` module, `clearcpuid=umip`, `fred=off`, `ibt=off`) and lists
   the steps to migrate. Kernel command line changes and reboots are shown as steps to do
@@ -61,6 +64,8 @@ reports.
 ### 4. Set it as the command prefix
 
 Select the original Proton for the game, and leave Steam's Linux Runtime or umu enabled.
+Only a game that needs AVX-512 hidden depends on this, because the launcher wraps its Proton;
+every other game starts as it is, with the preload library added.
 
 **Lutris:** open the game's **Configure > System options** and set **Command prefix** to the
 full path of `pingu-launcher` (for example `/home/you/.local/bin/pingu-launcher`). Do not
@@ -152,10 +157,10 @@ CachyOS), which is when the private runtime is needed.
   kernel IBT off while it is loaded. `clearcpuid=umip`, `fred=off`, `ibt=off` and the old
   `cpuid_fault_emulation` module are deprecated; see
   [docs/cli.md](docs/cli.md#migrating-from-cpuid_fault_emulation-and-clearcpuidumip).
-- The private runtime is only needed on hosts whose packages contain AVX-512 code
-  (x86-64-v4 or znver4 repositories, such as CachyOS). Building it needs Arch
-  Linux/CachyOS with `pacman`, `curl`, `gnupg`, `libarchive` and `archlinux-keyring`.
-  Other hosts skip it automatically.
+- The private runtime is only needed for games that need AVX-512 hidden, and only on hosts whose
+  packages contain AVX-512 code (x86-64-v4 or znver4 repositories, such as CachyOS).
+  Building it needs Arch Linux/CachyOS with `pacman`, `curl`, `gnupg`, `libarchive` and
+  `archlinux-keyring`. Other hosts skip it automatically.
 
 The kernel module passes the VM suite on CachyOS `7.3.3` and on Arch, Debian, Ubuntu,
 Fedora and openSUSE kernels from 6.6 to 7.3 (list and limits in
@@ -165,7 +170,11 @@ for the runtime.
 ## How It Works
 
 The kernel module switches XCR0 at kernel/user boundaries for an opted-in process
-tree and leaves CPUID to `pingu-hook`. The launcher wraps the game command in a
+tree and leaves CPUID to `pingu-hook`. Only games that need it get it: the launcher
+reads the game's `artifact.dll`, and one that carries the VBS 2.0 check (Phantom Blade Zero
+is one) needs real XCR0 = 7. Every other game starts without the restriction, the
+companion Proton and the private runtime.
+For the games that need it the launcher wraps the game command in a
 companion Proton whose entry point is a small static launcher that arms the policy
 immediately before Proton starts inside Steam Linux Runtime. A read-only library
 overlay supplies generic Arch libraries instead of AVX-512-required host libraries.
@@ -180,7 +189,7 @@ Lutris/Steam -> pingu-launcher -> bubblewrap (generic library overlay)
 | `pingu-launcher` | Window and command line: checks, setup help, the Lutris/Steam wrapper and the runtime builder |
 | `pingu-hook` | `LD_PRELOAD` library for CPU profile, system data, clocks and signals ([pingu-hook/](pingu-hook/README.md)) |
 | `pingu-policy` | Experimental DKMS kernel module: XCR0 for an opted-in process tree, real `SGDT`/`SIDT` limits under UMIP and CPUID faulting emulation on AMD CPUs without it |
-| Private runtime | Generic Arch libraries that replace AVX-512-required host libraries (Arch/CachyOS only) |
+| Private runtime | Generic Arch libraries that replace AVX-512-required host libraries (Arch/CachyOS only, games that need AVX-512 hidden only) |
 
 The module is built against the installed kernel, not by rebuilding Linux. DKMS
 checks kernel symbols and instructions, compiles generated trampolines, then boots that

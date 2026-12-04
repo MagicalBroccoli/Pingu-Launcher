@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use pingu_launcher::launch::{self, Launch};
-use pingu_launcher::mode::GameMode;
+use pingu_launcher::mode::{GameMode, Hiding};
 
 use common::Fixture;
 
@@ -14,6 +14,11 @@ fn words(items: &[&str]) -> Vec<String> {
 
 fn build(fixture: &Fixture, mode: GameMode, command: &[&str]) -> Launch {
     let report = fixture.report_in(mode);
+    launch::build(&fixture.sys, &fixture.home, &report, &words(command)).unwrap()
+}
+
+fn build_hiding(fixture: &Fixture, hiding: Hiding, command: &[&str]) -> Launch {
+    let report = fixture.report_of(GameMode::Artifact, hiding);
     launch::build(&fixture.sys, &fixture.home, &report, &words(command)).unwrap()
 }
 
@@ -103,6 +108,29 @@ fn artifact_mode_without_restriction_also_runs_directly() {
     let launch = build(&fixture, GameMode::Artifact, &["umu-run", "game.exe"]);
     assert_eq!(launch.program, "umu-run");
     assert_eq!(env(&launch, "LD_PRELOAD"), Some(library(&fixture).as_str()));
+}
+
+#[test]
+fn only_a_game_that_needs_avx512_hidden_is_restricted() {
+    let mut fixture = Fixture::healthy("launch-other-game");
+    proton(&mut fixture);
+    avx512_host(&fixture);
+    generation(&fixture);
+    // Another Artifact game keeps the wide XCR0 and the host libraries, so nothing wraps it.
+    let launch = build_hiding(&fixture, Hiding::NotNeeded, &["umu-run", "game.exe"]);
+    assert_eq!(launch.program, "umu-run");
+    assert_eq!(launch.args, ["game.exe"]);
+    assert_eq!(env(&launch, "LD_PRELOAD"), Some(library(&fixture).as_str()));
+    // It still runs on the Artifact path, which reports the VBS 1.9 CPU without real XCR0 = 7.
+    assert_eq!(env(&launch, "PINGU_HOOK_PATH"), Some("artifact"));
+    for name in ["AVX2_POLICY", "AVX2_RUNTIME", "AVX2_GPU", "PROTONPATH"] {
+        assert_eq!(env(&launch, name), None, "{name}");
+    }
+
+    let launch = build_hiding(&fixture, Hiding::Needed, &["umu-run", "vbs2.exe"]);
+    assert!(launch.program.ends_with("bin/bwrap"), "{}", launch.program);
+    assert_eq!(env(&launch, "AVX2_POLICY"), Some("xcr0-only"));
+    assert_eq!(env(&launch, "PINGU_HOOK_PATH"), Some("artifact"));
 }
 
 #[test]

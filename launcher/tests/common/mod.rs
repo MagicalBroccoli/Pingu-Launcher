@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use pingu_launcher::checks::{self, Report};
 use pingu_launcher::home::Home;
-use pingu_launcher::mode::{Detection, GameMode};
+use pingu_launcher::mode::{Detection, GameMode, Hiding};
 use pingu_launcher::runtime::RuntimeMode;
 use pingu_launcher::sys::Sys;
 
@@ -38,7 +38,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// A machine that passes every check in artifact mode with a wide native XCR0.
+    /// A machine that passes every check for a game that needs AVX-512 hidden, in artifact mode with a wide native XCR0.
     pub fn healthy(name: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&root);
@@ -118,8 +118,13 @@ impl Fixture {
     }
 
     pub fn detection(mode: GameMode) -> Detection {
+        Self::detection_of(mode, Hiding::Needed)
+    }
+
+    pub fn detection_of(mode: GameMode, hiding: Hiding) -> Detection {
         Detection {
             mode,
+            hiding,
             note: "test fixture.".into(),
         }
     }
@@ -130,6 +135,15 @@ impl Fixture {
             &self.home,
             RuntimeMode::Auto,
             &Self::detection(mode),
+        )
+    }
+
+    pub fn report_of(&self, mode: GameMode, hiding: Hiding) -> Report {
+        checks::run_all(
+            &self.sys,
+            &self.home,
+            RuntimeMode::Auto,
+            &Self::detection_of(mode, hiding),
         )
     }
 

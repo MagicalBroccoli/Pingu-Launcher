@@ -4,13 +4,34 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use pingu_launcher::mode::{self, GameMode, ModeSetting};
+use pingu_launcher::mode::{self, GameMode, Hiding, ModeSetting};
 
 use common::Fixture;
+
+/// What VBS 2.0 releases of artifact.dll show when XCR0 is not 7.
+const VBS_CHECK: &[u8] =
+    b"RFLAGS not equalRun specifically the included VBS.cmd and restart before launching the game";
+/// The C runtime in every artifact.dll: `xor ecx, ecx; xgetbv; shl rdx, 32`.
+const XGETBV: &[u8] = b"\x31\xc9\x0f\x01\xd0\x48\xc1\xe2\x20";
+
+fn words(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| item.to_string()).collect()
+}
 
 fn game_dir(fixture: &Fixture, name: &str) -> PathBuf {
     let dir = fixture.root.join("games").join(name);
     fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A game directory with an artifact.dll that holds `content` between other bytes.
+fn game_with_dll(fixture: &mut Fixture, name: &str, content: &[u8]) -> PathBuf {
+    let dir = game_dir(fixture, name);
+    let mut dll = b"MZ\x90\x00 header ".to_vec();
+    dll.extend_from_slice(content);
+    dll.extend_from_slice(b" trailer");
+    fs::write(dir.join("artifact.dll"), dll).unwrap();
+    fixture.set_env("GAMEDIR", &dir.to_string_lossy());
     dir
 }
 
@@ -75,7 +96,129 @@ fn the_window_without_a_command_assumes_artifact_mode() {
     let fixture = Fixture::healthy("mode-no-command");
     let detection = detect(&fixture, &[]);
     assert_eq!(detection.mode, GameMode::Artifact);
+    assert_eq!(detection.hiding, Hiding::Unspecified);
     assert!(detection.note.contains("no command"), "{}", detection.note);
+}
+
+#[test]
+fn an_artifact_dll_with_the_vbs_check_needs_avx512_hidden() {
+    let mut fixture = Fixture::healthy("mode-vbs2");
+    game_with_dll(&mut fixture, "vbs2", VBS_CHECK);
+    let detection = detect(&fixture, &["umu-run"]);
+    assert_eq!(detection.mode, GameMode::Artifact);
+    assert_eq!(detection.hiding, Hiding::Needed);
+    assert!(
+        detection.note.contains("VBS.cmd check"),
+        "{}",
+        detection.note
+    );
+}
+
+#[test]
+fn the_check_is_found_at_the_edges_of_the_file() {
+    const MARKER: &[u8] = b"Run specifically the included VBS.cmd";
+    let mut fixture = Fixture::healthy("mode-vbs2-edges");
+    let dir = game_with_dll(&mut fixture, "edges", b"");
+    let hiding = |content: &[u8]| {
+        fs::write(dir.join("artifact.dll"), content).unwrap();
+        detect(&fixture, &["umu-run"]).hiding
+    };
+    assert_eq!(hiding(MARKER), Hiding::Needed);
+    assert_eq!(hiding(&[b"x", MARKER].concat()), Hiding::Needed);
+    assert_eq!(hiding(&[MARKER, b"x"].concat()), Hiding::Needed);
+    // One byte short of the message is no match.
+    assert_eq!(hiding(&MARKER[1..]), Hiding::NotNeeded);
+    assert_eq!(hiding(&MARKER[..MARKER.len() - 1]), Hiding::NotNeeded);
+}
+
+#[test]
+fn xgetbv_alone_says_nothing_because_every_artifact_dll_has_it() {
+    let mut fixture = Fixture::healthy("mode-xgetbv");
+    game_with_dll(&mut fixture, "older", XGETBV);
+    let detection = detect(&fixture, &["umu-run"]);
+    assert_eq!(detection.mode, GameMode::Artifact);
+    assert_eq!(detection.hiding, Hiding::NotNeeded);
+}
+
+#[test]
+fn an_unreadable_artifact_dll_needs_nothing() {
+    let mut fixture = Fixture::healthy("mode-unreadable");
+    let dir = game_dir(&fixture, "dangling");
+    symlink(dir.join("gone"), dir.join("artifact.dll")).unwrap();
+    fixture.set_env("GAMEDIR", &dir.to_string_lossy());
+    let detection = detect(&fixture, &["umu-run"]);
+    assert_eq!(detection.mode, GameMode::Artifact);
+    assert_eq!(detection.hiding, Hiding::NotNeeded);
+}
+
+#[test]
+fn an_explicit_mode_still_reads_the_artifact_dll() {
+    let mut fixture = Fixture::healthy("mode-forced-dll");
+    game_with_dll(&mut fixture, "vbs2", VBS_CHECK);
+    let command = words(&["umu-run"]);
+    let artifact = mode::detect(&fixture.sys, &command, ModeSetting::Artifact);
+    assert_eq!(
+        (artifact.mode, artifact.hiding),
+        (GameMode::Artifact, Hiding::Needed)
+    );
+    assert!(
+        artifact.note.contains("--mode artifact"),
+        "{}",
+        artifact.note
+    );
+    // Legacy mode has no use for it.
+    let legacy = mode::detect(&fixture.sys, &command, ModeSetting::Legacy);
+    assert_eq!(
+        (legacy.mode, legacy.hiding),
+        (GameMode::Legacy, Hiding::NotNeeded)
+    );
+
+    // Forced without an artifact.dll there is nothing that asks for it.
+    let plain = game_dir(&fixture, "plain");
+    fixture.set_env("GAMEDIR", &plain.to_string_lossy());
+    let artifact = mode::detect(&fixture.sys, &command, ModeSetting::Artifact);
+    assert_eq!(
+        (artifact.mode, artifact.hiding),
+        (GameMode::Artifact, Hiding::NotNeeded)
+    );
+
+    // Without a command only the mode is forced; nothing is known about the game.
+    let none = mode::detect(&fixture.sys, &[], ModeSetting::Legacy);
+    assert_eq!(
+        (none.mode, none.hiding),
+        (GameMode::Legacy, Hiding::Unspecified)
+    );
+}
+
+#[test]
+fn pingu_vbs20_overrides_what_the_artifact_dll_says() {
+    let mut fixture = Fixture::healthy("mode-vbs20");
+    game_with_dll(&mut fixture, "vbs2", VBS_CHECK);
+    fixture.set_env("PINGU_VBS20", "0");
+    let off = detect(&fixture, &["umu-run"]);
+    assert_eq!(off.hiding, Hiding::NotNeeded);
+    assert!(off.note.contains("PINGU_VBS20=0"), "{}", off.note);
+    // Any other value is not an override.
+    fixture.set_env("PINGU_VBS20", "maybe");
+    assert_eq!(detect(&fixture, &["umu-run"]).hiding, Hiding::Needed);
+
+    let mut fixture = Fixture::healthy("mode-vbs20-on");
+    game_with_dll(&mut fixture, "older", XGETBV);
+    fixture.set_env("PINGU_VBS20", "1");
+    let on = detect(&fixture, &["umu-run"]);
+    assert_eq!(on.hiding, Hiding::Needed);
+    assert!(on.note.contains("PINGU_VBS20=1"), "{}", on.note);
+
+    // Without an artifact.dll the game runs in Legacy mode, which has no use for it.
+    let mut fixture = Fixture::healthy("mode-vbs20-legacy");
+    let plain = game_dir(&fixture, "plain");
+    fixture.set_env("GAMEDIR", &plain.to_string_lossy());
+    fixture.set_env("PINGU_VBS20", "1");
+    let legacy = detect(&fixture, &["umu-run"]);
+    assert_eq!(
+        (legacy.mode, legacy.hiding),
+        (GameMode::Legacy, Hiding::NotNeeded)
+    );
 }
 
 #[test]

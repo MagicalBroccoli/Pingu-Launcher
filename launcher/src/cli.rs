@@ -13,16 +13,20 @@ runs COMMAND. If something is missing, a window explains what to fix.
 The game directory is scanned for artifact.dll. Found means Artifact mode,
 otherwise Legacy mode. Without a COMMAND nothing is scanned and Artifact mode is
 assumed. Legacy mode needs UMIP off, CPUID faulting and the hook.
-Artifact mode needs the same and, when the native XCR0 is not 7, also the
-pingu_policy module and (on AVX-512 optimized hosts) the private
-runtime. The restriction is applied by wrapping COMMAND (Lutris's umu-run or
-Steam's expanded %command%) in a companion Proton.
+Artifact mode needs the same.
+A game whose artifact.dll carries the VBS.cmd check (a VBS 2.0 release such as Phantom Blade
+Zero) also needs real XCR0 = 7. When the native XCR0 is not 7 that means the pingu_policy
+module and (on AVX-512 optimized hosts) the private runtime. No other game needs either.
+PINGU_VBS20=1 or 0 overrides what the artifact.dll says. The restriction is applied by
+wrapping COMMAND (Lutris's umu-run or Steam's expanded %command%) in a companion Proton.
+Without a COMMAND the window shows these requirements.
 
 Options:
   --check              Print the check results and exit (0 when everything is ready)
   --ui                 Show the window even when everything is ready (the default
                        when no COMMAND is given)
-  --mode MODE          auto (default), artifact or legacy: skip the artifact.dll scan
+  --mode MODE          auto (default), artifact or legacy: decide the mode without the
+                       artifact.dll scan (an Artifact game's dll is still read for what it needs)
   --data-dir DIR       Data directory (default: $PINGU_RUNTIME_DIR, then
                        $XDG_DATA_HOME/pingu-runtime, then ~/.local/share/pingu-runtime)
   --runtime MODE       auto (default), always or never: whether the private runtime is required

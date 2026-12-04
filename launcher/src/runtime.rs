@@ -132,7 +132,7 @@ impl RuntimeInfo {
             RuntimeState::Missing => Check::problem(
                 TITLE,
                 format!(
-                    "No {gpu} runtime has been generated. The host packages are built for AVX-512, so games need the generic runtime."
+                    "No {gpu} runtime has been generated. The host packages are built for AVX-512, so the game needs the generic runtime."
                 ),
                 provision,
             ),

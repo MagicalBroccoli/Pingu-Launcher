@@ -48,8 +48,7 @@ pub fn apply_report(ui: &MainWindow, report: &Report) {
 
     ui.set_has_runtime(report.runtime.is_some());
     ui.set_has_installation(report.installed);
-    if let Some(info) = &report.runtime {
-        let runtime = info.as_check();
+    if let (Some(info), Some(runtime)) = (&report.runtime, report.runtime_check()) {
         let action = info.action();
         ui.set_runtime_level(level(runtime.status));
         let detail = if runtime.warning.is_empty() {
