@@ -142,6 +142,9 @@ CachyOS), which is when the private runtime is needed.
 | Anno 117: Pax Romana | Works |
 | F1 2025 | Works |
 | Final Fantasy Resonance | Works |
+| DRAGON QUEST MONSTERS: The Withered World | Works |
+| Rayman Legends Retold | Works |
+| Rayman Origins Enhanced Edition | Works |
 | Football Manager 27 | **Does not work** |
 
 ## Requirements
