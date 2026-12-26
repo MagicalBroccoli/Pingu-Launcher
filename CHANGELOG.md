@@ -1,3 +1,10 @@
+## v0.6.1 (2026-12-26)
+
+### Fix
+
+- **launcher**: make kvm lazy on SteamOS and keep it across updates
+- **launcher**: skip the XCR0 self test where XCR0 is already 7
+
 ## v0.6.0 (2026-12-26)
 
 ### Feat
