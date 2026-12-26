@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::cmd::{self, Cancel};
 use crate::elf;
 use crate::fsutil::{self, TempDir, normpath, relpath};
+use crate::runtime::check_host_glibc;
 
 pub const GENERATION_SCHEMA: i64 = 2;
 pub const DEFAULT_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
@@ -578,6 +579,8 @@ pub struct Builder<'a> {
     pub output: PathBuf,
     pub tools: Tools,
     pub keyring: PathBuf,
+    /// Where the host's glibc is installed.
+    pub host_root: PathBuf,
     /// Rebuilds a generation that already exists instead of reusing it.
     pub replace: bool,
     pub cancel: &'a Cancel,
@@ -596,6 +599,7 @@ impl<'a> Builder<'a> {
             output,
             tools: Tools::default(),
             keyring: PathBuf::from(KEYRING),
+            host_root: PathBuf::from("/"),
             replace: false,
             cancel,
             log,
@@ -1129,11 +1133,14 @@ impl<'a> Builder<'a> {
         if manifest["schema"].as_i64() != Some(GENERATION_SCHEMA) || gpu_packages(gpu).is_none() {
             return Err("Unsupported runtime generation".into());
         }
-        if manifest["glibc"].as_str() != Some(host_glibc) {
-            return Err(
-                "Generation glibc does not match the host; previous selection unchanged".into(),
-            );
-        }
+        let built = manifest["glibc"]
+            .as_str()
+            .ok_or("The generation does not record its glibc version")?;
+        check_host_glibc(&self.host_root, &runtime, built, host_glibc).map_err(|error| {
+            format!(
+                "Generation glibc does not match the host ({error}); previous selection unchanged"
+            )
+        })?;
         inspect_libraries(&runtime).map_err(|failure| failure.to_string())?;
         let parent = runtime
             .parent()

@@ -359,13 +359,12 @@ pub fn private_libraries(sys: &Sys, home: &Home, gpu: &str) -> Result<Option<Pat
         return Err("Matching private glibc is missing; regenerate the selected runtime".into());
     }
     let recorded = fs::read_to_string(&version).map_err(at(&version))?;
-    if recorded.trim() != installed {
-        return Err("Private glibc version differs from the host; regenerate the runtime".into());
-    }
+    let recorded = recorded.trim();
+    runtime::check_host_glibc(&sys.root, &libraries, recorded, &installed).map_err(|error| {
+        format!("Private glibc differs from the host ({error}); regenerate the runtime")
+    })?;
     match runtime_manifest(&libraries)? {
-        Some(manifest) if manifest["glibc"].as_str() == Some(installed.as_str()) => {
-            Ok(Some(libraries))
-        }
+        Some(manifest) if manifest["glibc"].as_str() == Some(recorded) => Ok(Some(libraries)),
         _ => {
             Err("AVX2_RUNTIME must select an audited runtime generation matching host glibc".into())
         }

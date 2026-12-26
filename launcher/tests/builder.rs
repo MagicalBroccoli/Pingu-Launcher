@@ -46,6 +46,16 @@ fn executable(path: &Path, script: &str) {
 
 /// An ELF64 file with a dynamic section naming `needed`, an optional soname and an ISA note.
 fn elf64(needed: &[&str], soname: Option<&str>, isa_needed: Option<u32>) -> Vec<u8> {
+    versioned_elf64(needed, soname, isa_needed, &[])
+}
+
+/// `elf64` that also defines the symbol `versions`.
+fn versioned_elf64(
+    needed: &[&str],
+    soname: Option<&str>,
+    isa_needed: Option<u32>,
+    versions: &[&str],
+) -> Vec<u8> {
     let push16 = |out: &mut Vec<u8>, value: u16| out.extend_from_slice(&value.to_le_bytes());
     let push32 = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_le_bytes());
     let push64 = |out: &mut Vec<u8>, value: u64| out.extend_from_slice(&value.to_le_bytes());
@@ -55,6 +65,19 @@ fn elf64(needed: &[&str], soname: Option<&str>, isa_needed: Option<u32>) -> Vec<
     for name in needed.iter().copied().chain(soname) {
         offsets.push(strings.len() as u64);
         strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+    }
+    // One Verdef and its Verdaux per version.
+    let mut verdef = Vec::new();
+    for (index, version) in versions.iter().enumerate() {
+        for value in [1, 0, index as u16 + 2, 1] {
+            push16(&mut verdef, value);
+        }
+        let next = if index + 1 == versions.len() { 0 } else { 28 };
+        for value in [0, 20, next, strings.len() as u32, 0] {
+            push32(&mut verdef, value);
+        }
+        strings.extend_from_slice(version.as_bytes());
         strings.push(0);
     }
     let mut note = Vec::new();
@@ -70,7 +93,8 @@ fn elf64(needed: &[&str], soname: Option<&str>, isa_needed: Option<u32>) -> Vec<
     }
     let strtab = 64 + 3 * 56;
     let note_at = strtab + strings.len() as u64;
-    let dynamic = note_at + note.len() as u64;
+    let verdef_at = note_at + note.len() as u64;
+    let dynamic = verdef_at + verdef.len() as u64;
     let mut entries = Vec::new();
     for offset in offsets.iter().take(needed.len()) {
         push64(&mut entries, 1);
@@ -80,7 +104,13 @@ fn elf64(needed: &[&str], soname: Option<&str>, isa_needed: Option<u32>) -> Vec<
         push64(&mut entries, 14);
         push64(&mut entries, *offsets.last().unwrap());
     }
-    for (tag, value) in [(5, strtab), (10, strings.len() as u64), (0, 0)] {
+    for (tag, value) in [
+        (0x6fff_fffc, verdef_at),
+        (0x6fff_fffd, versions.len() as u64),
+        (5, strtab),
+        (10, strings.len() as u64),
+        (0, 0),
+    ] {
         push64(&mut entries, tag);
         push64(&mut entries, value);
     }
@@ -111,6 +141,7 @@ fn elf64(needed: &[&str], soname: Option<&str>, isa_needed: Option<u32>) -> Vec<
     }
     out.extend_from_slice(&strings);
     out.extend_from_slice(&note);
+    out.extend_from_slice(&verdef);
     out.extend_from_slice(&entries);
     out
 }
@@ -391,6 +422,7 @@ impl Scenario {
         let mut builder = Builder::new(self.root.join("work"), self.root.join("out"), cancel, log);
         builder.tools = self.tools.clone();
         builder.keyring = self.keyring.clone();
+        builder.host_root = self.root.join("host");
         builder
     }
 
@@ -811,6 +843,44 @@ fn selecting_checks_glibc_and_replaces_only_symlinks() {
     assert!(error.contains("non-symlink"), "{error}");
 }
 
+#[test]
+fn a_different_glibc_is_selected_only_when_it_has_the_hosts_versions() {
+    if !bsdtar_available() {
+        return;
+    }
+    let scenario = Scenario::new("select-abi", "2.44+r1-1");
+    let libc = |versions: &[&str]| versioned_elf64(&[], Some("libc.so.6"), None, versions);
+    let glibc = scenario.serve_package(
+        "glibc",
+        "core",
+        "2.44+r1-1",
+        &[(
+            "usr/lib/libc.so.6",
+            Entry::File(libc(&["GLIBC_2.43", "GLIBC_2.44"])),
+        )],
+    );
+    let cancel = Cancel::default();
+    let builder = scenario.builder(&cancel, &|_| {});
+    let generation = builder
+        .build_runtime(&scenario.lock(vec![glibc]), false)
+        .unwrap();
+    let host = scenario.root.join("host/usr/lib/libc.so.6");
+    fs::create_dir_all(host.parent().unwrap()).unwrap();
+
+    // The host may run a newer snapshot or lag behind.
+    for (version, names) in [
+        ("2.44+r9-2", &["GLIBC_2.43", "GLIBC_2.44"][..]),
+        ("2.43-1", &["GLIBC_2.43"][..]),
+    ] {
+        fs::write(&host, libc(names)).unwrap();
+        builder.select(&generation, version).unwrap();
+    }
+
+    fs::write(&host, libc(&["GLIBC_2.44", "GLIBC_2.45"])).unwrap();
+    let error = builder.select(&generation, "2.45-1").unwrap_err();
+    assert!(error.contains("lacks GLIBC_2.45 of"), "{error}");
+}
+
 // --- provisioning through the window's entry point --------------------------------------------
 
 fn home_with_lock(scenario: &Scenario, lock: &Value) -> Home {
@@ -827,7 +897,11 @@ fn home_with_lock(scenario: &Scenario, lock: &Value) -> Home {
 }
 
 fn provision(scenario: &Scenario) -> std::sync::Arc<Provision> {
-    Provision::with_tools(scenario.tools.clone(), scenario.keyring.clone())
+    Provision::with_tools(
+        scenario.tools.clone(),
+        scenario.keyring.clone(),
+        scenario.root.join("host"),
+    )
 }
 
 #[test]
@@ -861,6 +935,24 @@ fn a_matching_lock_is_rebuilt_exactly_then_selected() {
     let kept: Value =
         serde_json::from_slice(&fs::read(home.lock_override("nvidia")).unwrap()).unwrap();
     assert_eq!(kept, lock);
+}
+
+#[test]
+fn a_distribution_rebuild_of_the_locked_glibc_matches() {
+    if !bsdtar_available() {
+        return;
+    }
+    let scenario = Scenario::new("provision-pkgrel", "2.44-1");
+    let lock = scenario.glibc_lock();
+    let home = home_with_lock(&scenario, &lock);
+    provision(&scenario)
+        .run(&home, "nvidia", "2.44-2", &|_| {})
+        .unwrap();
+    assert!(
+        fs::read_link(home.generations().join("nvidia-current"))
+            .unwrap()
+            .ends_with(format!("nvidia-{}", &lock_identity(&lock)[..20]))
+    );
 }
 
 #[test]
@@ -996,7 +1088,7 @@ fn cancelling_stops_the_download() {
 }
 
 #[test]
-fn a_host_that_cannot_be_matched_points_at_a_snapshot() {
+fn a_host_that_cannot_be_matched_is_told_to_try_later() {
     if !bsdtar_available() {
         return;
     }
@@ -1020,7 +1112,7 @@ fn a_host_that_cannot_be_matched_points_at_a_snapshot() {
         .run(&home, "nvidia", "2.44-1", &|_| {})
         .unwrap_err();
     assert!(error.contains("does not match the host"), "{error}");
-    assert!(error.contains("archive.archlinux.org"), "{error}");
+    assert!(error.contains("try again later"), "{error}");
 }
 
 #[test]

@@ -1,4 +1,5 @@
-//! A small ELF reader for the runtime audit: dynamic dependencies and the ISA requirement note.
+//! A small ELF reader for the runtime audit: dynamic dependencies, symbol versions and the ISA
+//! requirement note.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -12,6 +13,10 @@ const DT_NEEDED: u64 = 1;
 const DT_STRTAB: u64 = 5;
 const DT_STRSZ: u64 = 10;
 const DT_SONAME: u64 = 14;
+const DT_VERDEF: u64 = 0x6fff_fffc;
+const DT_VERDEFNUM: u64 = 0x6fff_fffd;
+/// Marks the definition that only names the file itself.
+const VER_FLG_BASE: u16 = 1;
 const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 const GNU_PROPERTY_X86_ISA_1_NEEDED: u32 = 0xc000_8002;
 const X86_ISA_NEEDED_V4: u32 = 8;
@@ -23,6 +28,8 @@ pub struct Info {
     pub bits: u32,
     pub needed: Vec<String>,
     pub soname: Option<String>,
+    /// The symbol versions the file defines.
+    pub versions: Vec<String>,
     pub needs_x86_64_v4: bool,
 }
 
@@ -168,6 +175,7 @@ fn inspect_file(file: &File) -> Result<Option<Info>, String> {
         bits,
         needed: Vec::new(),
         soname: None,
+        versions: Vec::new(),
         needs_x86_64_v4: false,
     };
     for segment in segments.iter().filter(|segment| segment.kind == PT_NOTE) {
@@ -180,6 +188,7 @@ fn inspect_file(file: &File) -> Result<Option<Info>, String> {
     let entries = read_at(file, dynamic.offset, dynamic.filesz)?;
     let width = if bits == 64 { 8 } else { 4 };
     let (mut strtab, mut strsz) = (None, 0u64);
+    let (mut verdef, mut verdefnum) = (None, 0u64);
     let mut names = Vec::new();
     for entry in entries.chunks_exact(width * 2) {
         let (tag, value) = if bits == 64 {
@@ -198,19 +207,23 @@ fn inspect_file(file: &File) -> Result<Option<Info>, String> {
             DT_NEEDED | DT_SONAME => names.push((tag, value)),
             DT_STRTAB => strtab = Some(value),
             DT_STRSZ => strsz = value,
+            DT_VERDEF => verdef = Some(value),
+            DT_VERDEFNUM => verdefnum = value,
             _ => {}
         }
     }
-    if names.is_empty() {
+    if names.is_empty() && verdef.is_none() {
         return Ok(Some(info));
     }
+    let file_offset = |address: u64| {
+        segments
+            .iter()
+            .filter(|segment| segment.kind == PT_LOAD)
+            .find(|segment| segment.vaddr <= address && address < segment.vaddr + segment.filesz)
+            .map(|segment| address - segment.vaddr + segment.offset)
+    };
     let address = strtab.ok_or("dynamic section without a string table")?;
-    let offset = segments
-        .iter()
-        .filter(|segment| segment.kind == PT_LOAD)
-        .find(|segment| segment.vaddr <= address && address < segment.vaddr + segment.filesz)
-        .map(|segment| address - segment.vaddr + segment.offset)
-        .ok_or("string table outside every loadable segment")?;
+    let offset = file_offset(address).ok_or("string table outside every loadable segment")?;
     let strings = read_at(file, offset, strsz)?;
     for (tag, value) in names {
         let name = c_string(&strings, value as usize)?;
@@ -218,6 +231,23 @@ fn inspect_file(file: &File) -> Result<Option<Info>, String> {
             info.needed.push(name);
         } else {
             info.soname = Some(name);
+        }
+    }
+    if let Some(address) = verdef {
+        let mut at = file_offset(address).ok_or("version table outside every loadable segment")?;
+        for _ in 0..verdefnum.min(u64::from(u16::MAX)) {
+            let entry = read_at(file, at, 20)?;
+            let field = |offset| u32_at(&entry, offset).ok_or("truncated version definition");
+            if u16_at(&entry, 2).is_some_and(|flags| flags & VER_FLG_BASE == 0) {
+                let aux = read_at(file, at + u64::from(field(12)?), 4)?;
+                let name = u32_at(&aux, 0).ok_or("truncated version definition")?;
+                info.versions.push(c_string(&strings, name as usize)?);
+            }
+            let next = field(16)?;
+            if next == 0 {
+                break;
+            }
+            at += u64::from(next);
         }
     }
     Ok(Some(info))

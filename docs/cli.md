@@ -89,15 +89,14 @@ pingu-launcher runtime provision            # or --gpu amd / --gpu intel
 
 The builder verifies package signatures and hashes, resolves/audits libraries
 and creates a new immutable generation in `runtime-generations/` without changing
-host packages, then selects it through `<gpu>-current`. If the locked glibc no
-longer matches your host, it resolves current packages instead and records the
-new lock in `locks/`. If the mirror's glibc is ahead of your host, pass a
-matching Arch Linux Archive snapshot:
+host packages, then selects it through `<gpu>-current`. If the locked glibc
+differs from your host's, it resolves current packages instead and records the
+new lock in `locks/`.
 
-```sh
-pingu-launcher runtime update --gpu nvidia --mirror https://archive.archlinux.org/repos/YYYY/MM/DD
-pingu-launcher runtime select ~/.local/share/pingu-runtime/runtime-generations/nvidia-<id>
-```
+The runtime's glibc does not have to be the host's exact build: a distribution
+rebuild or a newer glibc works. It only has to define every symbol version that
+the host's `libc` and `libm` define. If your distribution is ahead of Arch in
+that respect, try again once Arch has caught up.
 
 When the selected generation is older than the lock in effect, for example after a
 launcher update added packages, games still start, and the window and `--check` offer

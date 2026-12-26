@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use crate::assets;
 use crate::builder::{self, Builder, Tools};
 use crate::checks::Check;
 use crate::cmd::Cancel;
+use crate::elf;
 use crate::home::Home;
 use crate::sys::{Sys, shell_quote};
 
@@ -118,12 +119,12 @@ impl RuntimeInfo {
             }
             RuntimeState::Ready { glibc } => Check::ok(
                 TITLE,
-                format!("The selected {gpu} runtime matches the host glibc ({glibc})."),
+                format!("The selected {gpu} runtime works with the host glibc ({glibc})."),
             ),
             RuntimeState::Outdated { glibc, reason } => {
                 let mut check = Check::ok(
                     TITLE,
-                    format!("The selected {gpu} runtime matches the host glibc ({glibc})."),
+                    format!("The selected {gpu} runtime works with the host glibc ({glibc})."),
                 );
                 check.warning = format!("{reason} Upgrade the runtime to use it.");
                 check.fix = provision;
@@ -317,7 +318,7 @@ pub fn detect(sys: &Sys, home: &Home, mode: RuntimeMode) -> RuntimeInfo {
             gpu,
         );
     };
-    if selected != host {
+    if check_host_glibc(&sys.root, &path, selected, &host).is_err() {
         info(
             RuntimeState::Stale {
                 selected: selected.to_string(),
@@ -394,6 +395,61 @@ pub fn load_lock(home: &Home, gpu: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|error| format!("Invalid lock for {gpu}: {error}"))
 }
 
+/// Distributions rebuild the same glibc sources under their own pkgrel.
+pub fn same_glibc(left: &str, right: &str) -> bool {
+    fn pkgver(version: &str) -> &str {
+        version
+            .rsplit_once('-')
+            .map_or(version, |(pkgver, _)| pkgver)
+    }
+    pkgver(left) == pkgver(right)
+}
+
+/// Libraries whose versions host binaries require; only the first exists on every host.
+const ABI_LIBRARIES: [&str; 4] = [
+    "usr/lib/libc.so.6",
+    "usr/lib/libm.so.6",
+    "usr/lib32/libc.so.6",
+    "usr/lib32/libm.so.6",
+];
+
+/// Whether host binaries load with the glibc of `runtime`, which was built from `built`.
+/// `host_root` is where the glibc of version `host` is installed.
+pub fn check_host_glibc(
+    host_root: &Path,
+    runtime: &Path,
+    built: &str,
+    host: &str,
+) -> Result<(), String> {
+    if same_glibc(built, host) {
+        return Ok(());
+    }
+    let versions = |path: PathBuf| match elf::inspect(&path)? {
+        Some(info) if !info.versions.is_empty() => Ok(info.versions),
+        _ => Err(format!("{} defines no symbol versions", path.display())),
+    };
+    let mut missing = BTreeSet::new();
+    for (index, library) in ABI_LIBRARIES.iter().enumerate() {
+        let installed = host_root.join(library);
+        if index > 0 && !installed.exists() {
+            continue;
+        }
+        let provided = versions(runtime.join(library))?;
+        missing.extend(
+            versions(installed)?
+                .into_iter()
+                .filter(|version| !provided.contains(version)),
+        );
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "glibc {built} lacks {} of the host's {host}",
+        missing.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
 pub fn locked_glibc(lock: &Value) -> Option<&str> {
     lock["packages"]
         .as_array()?
@@ -408,6 +464,7 @@ pub struct Provision {
     cancel: Cancel,
     tools: Tools,
     keyring: Option<PathBuf>,
+    host_root: Option<PathBuf>,
 }
 
 impl Provision {
@@ -416,11 +473,12 @@ impl Provision {
     }
 
     /// With other helper programs, for tests.
-    pub fn with_tools(tools: Tools, keyring: PathBuf) -> Arc<Self> {
+    pub fn with_tools(tools: Tools, keyring: PathBuf, host_root: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             cancel: Cancel::default(),
             tools,
             keyring: Some(keyring),
+            host_root: Some(host_root),
         })
     }
 
@@ -466,14 +524,17 @@ impl Provision {
         if let Some(keyring) = &self.keyring {
             builder.keyring = keyring.clone();
         }
+        if let Some(host_root) = &self.host_root {
+            builder.host_root = host_root.clone();
+        }
 
         let missing = missing_roots(home, gpu);
-        let generation = if locked == host_glibc && missing.is_empty() {
+        let generation = if same_glibc(locked, host_glibc) && missing.is_empty() {
             builder
                 .build_runtime(&lock, false)
                 .map_err(|failure| failure.to_string())?
         } else {
-            if locked != host_glibc {
+            if !same_glibc(locked, host_glibc) {
                 log(&format!(
                     "Locked glibc {locked} differs from the host's {host_glibc}; resolving current packages."
                 ));
@@ -499,7 +560,7 @@ impl Provision {
                     return Err(error);
                 }
                 Err(format!(
-                    "{error}\nIf the mirror's glibc is newer than the host's, resolve against a matching snapshot with: pingu-launcher runtime update --gpu {gpu} --mirror https://archive.archlinux.org/repos/YYYY/MM/DD"
+                    "{error}\nThe package mirrors may not have caught up with your distribution's glibc yet; try again later."
                 ))
             }
         }

@@ -136,7 +136,9 @@ pub fn run(sys: &Sys, home: &Home, tool: Tool) -> Result<(), String> {
         }
         Tool::Select { generation } => {
             let glibc = host_glibc(sys)?;
-            let builder = Builder::new(home.builder_work(), home.generations(), &cancel, &progress);
+            let mut builder =
+                Builder::new(home.builder_work(), home.generations(), &cancel, &progress);
+            builder.host_root = sys.root.clone();
             println!("{}", builder.select(&generation, &glibc)?.display());
             Ok(())
         }

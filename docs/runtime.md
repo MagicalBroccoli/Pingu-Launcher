@@ -67,10 +67,9 @@ generations remain available for rollback. Neither update nor select changes
 Lutris/Steam configuration. `pingu-launcher runtime provision` does build, update
 and select in one step, which is what the window's button runs.
 
-Host glibc and the private glibc version must match. If the mirror is ahead of your
-host, use a matching historical repository snapshot, for example
-`--mirror https://archive.archlinux.org/repos/YYYY/MM/DD`. Do not downgrade host
-packages solely to satisfy this project.
+The private glibc must define every symbol version that the host's `libc` and
+`libm` define. A distribution rebuild or a newer glibc qualifies, an older
+release does not. Do not downgrade host packages solely to satisfy this project.
 
 ## Hosts Without AVX-512 Packages
 
