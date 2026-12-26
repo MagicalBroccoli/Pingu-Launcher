@@ -224,21 +224,26 @@ pub(crate) fn selftest(sys: &Sys, home: &Home) -> Result<(), String> {
         "unrestricted XCR0",
         Command::new(&probe).arg("--expect=avx512"),
     )?;
-    step(
-        "restricted XCR0",
-        restricted(&probe).arg("--expect=xcr0-only"),
-    )?;
-    step(
-        "restricted XCR0 under the module test",
-        restricted(&policy)
-            .env("AVX2_MODULE_PROBE", "1")
-            .arg("--restricted-xcr0-native")
-            .arg(&probe),
-    )?;
-    step(
-        "unrestricted XCR0 afterwards",
-        Command::new(&probe).arg("--expect=avx512"),
-    )?;
+    // The module installs no XCR0 policy where XCR0 is already 7, so arming one fails there.
+    if (sys.native_xcr0)() == Some(7) {
+        println!("SKIP restricted XCR0: XCR0 is already 7, so there is nothing to restrict");
+    } else {
+        step(
+            "restricted XCR0",
+            restricted(&probe).arg("--expect=xcr0-only"),
+        )?;
+        step(
+            "restricted XCR0 under the module test",
+            restricted(&policy)
+                .env("AVX2_MODULE_PROBE", "1")
+                .arg("--restricted-xcr0-native")
+                .arg(&probe),
+        )?;
+        step(
+            "unrestricted XCR0 afterwards",
+            Command::new(&probe).arg("--expect=avx512"),
+        )?;
+    }
     println!("The module passes the native self test.");
     Ok(())
 }
