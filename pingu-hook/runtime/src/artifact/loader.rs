@@ -135,11 +135,9 @@ pub(crate) fn before_mprotect(address: usize, length: usize, protection: i32) {
             return;
         }
         // Wine can protect the header before it maps the imports, so only a hit is cached.
-        let Some(found) = crate::artifact::resolver::import_slot(
-            kernel32,
-            b"ntdll.dll",
-            b"RtlReleasePebLock\0",
-        ) else {
+        let Some(found) =
+            crate::artifact::resolver::import_slot(kernel32, b"ntdll.dll", b"RtlReleasePebLock\0")
+        else {
             return;
         };
         SLOT.store(found, Ordering::Release);
