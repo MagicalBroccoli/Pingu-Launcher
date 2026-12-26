@@ -42,6 +42,55 @@ POLICY_FILES = (
     "inc/host_state.h",
     "inc/vmcb_layout.h",
 )
+# Every kernel build that got a module: installs stay on kernels that a channel no longer lists.
+RECORD = ROOT / "tools" / "steamos-kernels.json"
+RECORD_KEYS = (
+    "repository",
+    "kernel_package",
+    "kernel_sha256",
+    "headers_package",
+    "headers_sha256",
+)
+
+
+def recorded_kernels() -> list[dict[str, str]]:
+    return json.loads(RECORD.read_text()) if RECORD.exists() else []
+
+
+def record(build: dict[str, str]) -> None:
+    def key(entry: dict[str, str]) -> tuple[str, str]:
+        return entry["repository"], entry["kernel_package"]
+
+    entries = {key(entry): entry for entry in recorded_kernels()}
+    entries[key(build)] = {name: build[name] for name in RECORD_KEYS}
+    RECORD.write_text(
+        json.dumps([entries[name] for name in sorted(entries)], indent=2) + "\n"
+    )
+
+
+def kernel_builds(
+    repo: str, series: str, packages: dict
+) -> dict[str, dict[str, dict[str, str]]]:
+    """Version to packages, for the recorded kernels of `repo` and the one it lists now."""
+    names = (f"linux-neptune-{series}", f"linux-neptune-{series}-headers")
+    builds = {}
+    for entry in recorded_kernels():
+        stem = entry["kernel_package"].removesuffix("-x86_64.pkg.tar.zst")
+        version = stem.removeprefix(f"{names[0]}-")
+        if entry["repository"] != repo or version == stem:
+            continue
+        builds[version] = {
+            name: {
+                "NAME": name,
+                "VERSION": version,
+                "FILENAME": entry[f"{kind}_package"],
+                "SHA256SUM": entry[f"{kind}_sha256"],
+            }
+            for name, kind in zip(names, ("kernel", "headers"))
+        }
+    if all(name in packages for name in names):
+        builds[packages[names[0]]["VERSION"]] = {name: packages[name] for name in names}
+    return builds
 
 
 def sha256(path: Path) -> str:
@@ -189,6 +238,13 @@ def build_series(
     release = (headers / "include/config/kernel.release").read_text().strip()
     identity = kernel_build_id(headers / "vmlinux")
     label = f"{release} [{identity}] ({repo})"
+    origin = {
+        "repository": repo,
+        "kernel_package": kernel["FILENAME"],
+        "kernel_sha256": kernel["SHA256SUM"],
+        "headers_package": headers_package["FILENAME"],
+        "headers_sha256": headers_package["SHA256SUM"],
+    }
     destination = arguments.out / "releases" / identity
     digest = source_digest()
     recorded = destination / "source.json"
@@ -198,6 +254,7 @@ def build_series(
         and json.loads(recorded.read_text()).get("module_sources") == digest
         and ((destination / "validation.result.json").exists() or arguments.skip_vm)
     ):
+        record(origin)
         return f"{label}: already built"
 
     log = base / "build.log"
@@ -242,11 +299,7 @@ def build_series(
             {
                 "release": release,
                 "build_id": identity,
-                "repository": repo,
-                "kernel_package": kernel["FILENAME"],
-                "kernel_sha256": kernel["SHA256SUM"],
-                "headers_package": headers_package["FILENAME"],
-                "headers_sha256": headers_package["SHA256SUM"],
+                **origin,
                 "module_sources": digest,
                 "vm_validated": not arguments.skip_vm,
             },
@@ -254,6 +307,7 @@ def build_series(
         )
         + "\n"
     )
+    record(origin)
     return f"{label}: built" + ("" if not arguments.skip_vm else " (VM gate skipped)")
 
 
@@ -264,16 +318,11 @@ def list_builds(arguments: argparse.Namespace) -> list[dict[str, str]]:
     for repo in arguments.repo:
         packages = read_database(repo, arguments.cache / repo)
         for series in arguments.series:
-            kernel = packages.get(f"linux-neptune-{series}")
-            headers = packages.get(f"linux-neptune-{series}-headers")
-            if kernel is None or headers is None:
-                continue
-            key = (kernel["SHA256SUM"], headers["SHA256SUM"])
-            if key not in seen:
-                seen.add(key)
-                builds.append(
-                    {"repo": repo, "series": series, "version": kernel["VERSION"]}
-                )
+            for version, build in kernel_builds(repo, series, packages).items():
+                key = tuple(package["SHA256SUM"] for package in build.values())
+                if key not in seen:
+                    seen.add(key)
+                    builds.append({"repo": repo, "series": series, "version": version})
     return builds
 
 
@@ -290,6 +339,9 @@ def main() -> int:
         nargs="+",
         default=list(DEFAULT_REPOS),
         help="mirror repositories (channels); the same release string can be a different build in each",
+    )
+    parser.add_argument(
+        "--version", nargs="+", help="only these kernel package versions"
     )
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "steamos")
     parser.add_argument("--work", type=Path, default=ROOT / ".work" / "steamos")
@@ -324,11 +376,15 @@ def main() -> int:
     failed = 0
     for repo in arguments.repo:
         packages = read_database(repo, arguments.cache / repo)
-        for series in arguments.series:
-            if f"linux-neptune-{series}" not in packages:
-                continue
+        selected = [
+            (series, version, build)
+            for series in arguments.series
+            for version, build in kernel_builds(repo, series, packages).items()
+            if not arguments.version or version in arguments.version
+        ]
+        for series, version, build in selected:
             try:
-                print(build_series(repo, series, packages, arguments), flush=True)
+                print(build_series(repo, series, build, arguments), flush=True)
             except (
                 KeyError,
                 ValueError,
@@ -336,13 +392,12 @@ def main() -> int:
                 subprocess.CalledProcessError,
             ) as error:
                 failed += 1
+                log = arguments.work / repo / f"{series}-{version}" / "build.log"
                 print(
-                    f"{repo} series {series}: FAILED ({error!r}); see {arguments.work}/{repo}/{series}-*/build.log",
+                    f"{repo} {version}: FAILED ({error!r}); see {log}",
                     file=sys.stderr,
                 )
-                for log in sorted(
-                    (arguments.work / repo).glob(f"{series}-*/build.log")
-                ):
+                if log.exists():
                     lines = log.read_text(errors="replace").splitlines()
                     # The VM test prints every failed check once, far above the end of the log.
                     print(f"--- failed checks and errors in {log}", file=sys.stderr)

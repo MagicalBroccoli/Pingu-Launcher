@@ -1,0 +1,149 @@
+[
+  {
+    "repository": "jupiter-3.10",
+    "kernel_package": "linux-neptune-618-6.18.53.valve1-2-x86_64.pkg.tar.zst",
+    "kernel_sha256": "b584d3e9ea208645475e9f3ee037d32c2fe61193460dcedaa4b2ccced008590e",
+    "headers_package": "linux-neptune-618-headers-6.18.53.valve1-2-x86_64.pkg.tar.zst",
+    "headers_sha256": "293afd410a504fe56b8fc6221f28996595677ff98a0e86ea24a6d26365336450"
+  },
+  {
+    "repository": "jupiter-3.10",
+    "kernel_package": "linux-neptune-72-7.2.10.valve1-3-x86_64.pkg.tar.zst",
+    "kernel_sha256": "5ce85f9dbc3313455d9538ff53421949592b53d01a632d3e3eb6f3dc06b80689",
+    "headers_package": "linux-neptune-72-headers-7.2.10.valve1-3-x86_64.pkg.tar.zst",
+    "headers_sha256": "312d80275547cdb6473740aa965e032c2f79ad8f624c8b9e4b4cf7721fef383d"
+  },
+  {
+    "repository": "jupiter-3.10",
+    "kernel_package": "linux-neptune-72-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "ec148a2531785d4c743025f787c90b97fbc89f3b5486aa9fa13cca63d291d5ac",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "7f2221d23bef02c77bfe5ab34350ac63553911e23feb1522d7ded1878525818e"
+  },
+  {
+    "repository": "jupiter-3.10",
+    "kernel_package": "linux-neptune-73-7.3.1.valve3-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "6e062c9f850e3b3686bfa3f9143813bcb98c6d1b666f413aabf579d857939f74",
+    "headers_package": "linux-neptune-73-headers-7.3.1.valve3-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "c05d0fcc216d4b807a17b9c72b760d8c86109d0f3bd08a2077cd45ebaa7a5ac9"
+  },
+  {
+    "repository": "jupiter-3.10",
+    "kernel_package": "linux-neptune-73-7.3.9.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "ec0ff42b3764063e43d51fe082218c42b86f679eab4572d9837cdcf1b276e3e8",
+    "headers_package": "linux-neptune-73-headers-7.3.9.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "cf3a817af846e041dacb4e8ea55d1a6865096a2a8d5271d47e21eb9c66ff7b90"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-611-6.11.11.valve29-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "f2174eeebca3eae47741f92b8b67c5cb3a119420e4e10b9d3838e87bc050c4cf",
+    "headers_package": "linux-neptune-611-headers-6.11.11.valve29-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "377ad533482dda0c85fed00c2b5f0f0817d0868c782951fb80d2e9ce3675392a"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-615-6.15.11.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "f506b6785ee402777c7e7327645d420f58bd494e10e94d038cb201ade429b4d5",
+    "headers_package": "linux-neptune-615-headers-6.15.11.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "4c229170effd0676c99ebd98ae4ab9367c2529bae87781eb72fca0bc99bbae15"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-616-6.16.12.valve28-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "78fcffa758045a923eade7d4d311dcbe38f07d4c5b252d5d8b0042386967ce1f",
+    "headers_package": "linux-neptune-616-headers-6.16.12.valve28-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "68df8d212ffa07639640aace0d8f6f6db2e780cb950b8535baa4fab3e395a69f"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-618-6.18.53.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "e4406655b74d20871d5c2e8b9e3f0477a5daab7e854e61db33b46bd2db2254ce",
+    "headers_package": "linux-neptune-618-headers-6.18.53.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "11e613324298dcd87638d883349c6f900ee607f28b732c8e852576fb2717d129"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-68-6.8.12.valve12-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "c4e88e99c464f622ff22802033a8024bad597a78b40ce15008612086a2187cc9",
+    "headers_package": "linux-neptune-68-headers-6.8.12.valve12-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "704b50d770e23c2afbd9bb404b85db607df45d4e989da916802595dda8766b94"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-72-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "fba0a6d62ea565815c5ebef391436b6c37b366a018568e2c50c397e0ee5bd5b2",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "1d308489338b8c3b713c87ca056b70e615667f15266acba1312f05826857b250"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-72-7.2.15.valve1nofrl-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "90ba519bc3f5bb0c456b92364e79790fe9d860160fb608858962d75e2f3565f8",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve1nofrl-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "14054d618493e6882482e5c2a3147a1411674a049e8b4718ddf90695eea6238f"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-72-7.2.15.valve1nofrl2-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "3b411269458444c0eefa59e7cb92321f2b92bc9303150aea4fe4d8a85211139c",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve1nofrl2-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "25b9d8f7adb8d5aa5ebe3b3c870ee616822f973097842b4b87949163935d0a1c"
+  },
+  {
+    "repository": "jupiter-3.9",
+    "kernel_package": "linux-neptune-72-7.2.7.valve2-2-x86_64.pkg.tar.zst",
+    "kernel_sha256": "74e91706bf8191ca2319df7d3fb3996f9b6350234ddb56b011a88d1b50d7d14b",
+    "headers_package": "linux-neptune-72-headers-7.2.7.valve2-2-x86_64.pkg.tar.zst",
+    "headers_sha256": "57f3eea26d2ae0eb693d20a6759ab34dfcfd604d60f93f7c010804ba73f0859d"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-72-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "5d7ea1814d998196adf22175544dafae5891a8458cf24025a2ac30a8ab777512",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve.stable3.9.3-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "fb914951b8739721f6b900809369a04f336b82c6804d6bea73ed8796a668c252"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-72-7.2.15.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "393eeaa6cee8114e943a6d6b28b71bf3741280748d86b386d6cb61f7f4f42eaa",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "87f4afae3340db0be01b7fee07cbda4ea05c783bb596a0b457989e94b711f0d9"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-72-7.2.15.valve1-2-x86_64.pkg.tar.zst",
+    "kernel_sha256": "73cf81cc1c8ab0c09349b08fd019e58525f81c4d355aad149492f0cfc74f8bef",
+    "headers_package": "linux-neptune-72-headers-7.2.15.valve1-2-x86_64.pkg.tar.zst",
+    "headers_sha256": "901bfb787931024808c0bb7fbfca59e1a389d52dea4b0a3dbb823881a13c0c7d"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-73-7.3.1.valve3-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "a27cbb8a9614f1a53cd0c472ab6c2a6baf6648a2a79064d6d6a5675c4798385c",
+    "headers_package": "linux-neptune-73-headers-7.3.1.valve3-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "dcecdf753d1cd4b7b6add4c73bad67998aa97b95b624e11d29b5ec567eeaea57"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-73-7.3.5.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "f88f6e58f671cafb219e78e4e99939c1021cbb9c21a17e349a8a2049fcc4e55d",
+    "headers_package": "linux-neptune-73-headers-7.3.5.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "5b647caf7680b5c99d3abc86bc15f78a2cca13d6d2ac4260644964249863efef"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-73-7.3.8.valve1-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "2c5ec862c70adbdc042f53664ec3b80938927a4528554e8fdf23e3c12e00107f",
+    "headers_package": "linux-neptune-73-headers-7.3.8.valve1-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "2181d4d60aa14063213ec42f59235236797fe4e87039caf74e1271b39ac7b0cd"
+  },
+  {
+    "repository": "jupiter-main",
+    "kernel_package": "linux-neptune-73-7.3.9.valve2-1-x86_64.pkg.tar.zst",
+    "kernel_sha256": "f7725912521154c05585f7ac5134d6f5998c59f24d6919f07648f848ec437f96",
+    "headers_package": "linux-neptune-73-headers-7.3.9.valve2-1-x86_64.pkg.tar.zst",
+    "headers_sha256": "b9619afda0be286058117254f49d19fcb37cd43d56cafc94b04f035453ed6cbd"
+  }
+]

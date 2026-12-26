@@ -24,7 +24,7 @@ jobs:
             exit 1
           fi
 
-      # One module job per distinct kernel build that Valve currently ships.
+      # One module job per distinct kernel build that Valve ships or a release has supported.
       - name: List the SteamOS kernel builds
         id: matrix
         run: |
@@ -60,23 +60,24 @@ jobs:
         env:
           REPO: ${{ matrix.repo }}
           SERIES: ${{ matrix.series }}
+          VERSION: ${{ matrix.version }}
         run: |
           make bootstrap pingu-policy/validation/manifest.json
-          podman run --rm -e REPO -e SERIES -v "$PWD:/src" -w /src docker.io/archlinux/archlinux:base-devel \
+          podman run --rm -e REPO -e SERIES -e VERSION -v "$PWD:/src" -w /src docker.io/archlinux/archlinux:base-devel \
             sh -ec 'pacman -Syu --noconfirm --needed python pahole libelf bc zstd >/dev/null
-                    python3 tools/steamos-prebuilt.py --skip-vm --jobs "$(nproc)" --repo "$REPO" --series "$SERIES"'
+                    python3 tools/steamos-prebuilt.py --skip-vm --jobs "$(nproc)" --repo "$REPO" --series "$SERIES" --version "$VERSION"'
 
       - name: Keep the module build logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: steamos-build-logs-${{ matrix.repo }}-${{ matrix.series }}
+          name: steamos-build-logs-${{ matrix.repo }}-${{ matrix.version }}
           path: .work/steamos/*/*/build.log
 
       - name: Keep the module
         uses: actions/upload-artifact@v4
         with:
-          name: steamos-releases-${{ matrix.repo }}-${{ matrix.series }}
+          name: steamos-releases-${{ matrix.repo }}-${{ matrix.version }}
           path: build/steamos/releases/
           if-no-files-found: error
 
