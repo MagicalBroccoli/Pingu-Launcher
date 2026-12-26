@@ -1,4 +1,5 @@
-//! The runtime builder: resolves, downloads, verifies and audits the generic Arch runtime that
+//! The runtime builder: resolves, downloads, verifies and audits the generic Arch (or CachyOS
+//! x86-64-v3) runtime that
 //! replaces AVX-512 host libraries. It drives the Arch tools (pacman, curl, gpgv, bsdtar).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::cmd::{self, Cancel};
 use crate::elf;
 use crate::fsutil::{self, TempDir, normpath, relpath};
-use crate::runtime::check_host_glibc;
+use crate::runtime::{check_host_glibc, is_avx512_name};
 
 pub const GENERATION_SCHEMA: i64 = 2;
 pub const DEFAULT_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
@@ -24,6 +25,11 @@ pub const GPUS: [&str; 3] = ["nvidia", "amd", "intel"];
 const ARCHIVE: &str = "https://archive.archlinux.org";
 const KEYRING: &str = "/usr/share/pacman/keyrings/archlinux.gpg";
 const REPOSITORIES: [&str; 3] = ["core", "extra", "multilib"];
+// Their x86-64-v3 builds of Arch's packages need no AVX-512 and go before Arch's, as in CachyOS.
+const CACHYOS_REPOSITORIES: [&str; 3] = ["cachyos-v3", "cachyos-core-v3", "cachyos-extra-v3"];
+const CACHYOS_MIRROR: &str = "https://mirror.cachyos.org/repo/x86_64_v3";
+const CACHYOS_ARCHIVE: &str = "https://archive.cachyos.org/archive/cachyos-v3";
+const CACHYOS_KEYRING: &str = "/usr/share/pacman/keyrings/cachyos.gpg";
 const COMMON_PACKAGES: [&str; 19] = [
     "glibc",
     "lib32-glibc",
@@ -385,17 +391,33 @@ pub fn read_database(path: &Path) -> Result<HashMap<String, Fields>, String> {
     Ok(packages)
 }
 
+pub fn is_cachyos_package(package: &Value) -> bool {
+    package["repository"]
+        .as_str()
+        .is_some_and(|repository| repository.starts_with("cachyos"))
+}
+
+fn repository_url(repository: &str, mirror: &str) -> String {
+    if repository.starts_with("cachyos") {
+        format!("{CACHYOS_MIRROR}/{repository}")
+    } else {
+        format!("{}/{repository}/os/x86_64", mirror.trim_end_matches('/'))
+    }
+}
+
 pub fn package_urls(package: &Value, mirror: &str) -> Vec<String> {
     let filename = url_quote(package["filename"].as_str().unwrap_or_default());
     let name = url_quote(package["name"].as_str().unwrap_or_default());
     let first = name.chars().next().unwrap_or('_');
+    let repository = package["repository"].as_str().unwrap_or_default();
+    let archive = if is_cachyos_package(package) {
+        format!("{CACHYOS_ARCHIVE}/{filename}")
+    } else {
+        format!("{ARCHIVE}/packages/{first}/{name}/{filename}")
+    };
     vec![
-        format!(
-            "{}/{}/os/x86_64/{filename}",
-            mirror.trim_end_matches('/'),
-            package["repository"].as_str().unwrap_or_default()
-        ),
-        format!("{ARCHIVE}/packages/{first}/{name}/{filename}"),
+        format!("{}/{filename}", repository_url(repository, mirror)),
+        archive,
     ]
 }
 
@@ -579,6 +601,7 @@ pub struct Builder<'a> {
     pub output: PathBuf,
     pub tools: Tools,
     pub keyring: PathBuf,
+    pub cachyos_keyring: PathBuf,
     /// Where the host's glibc is installed.
     pub host_root: PathBuf,
     /// Rebuilds a generation that already exists instead of reusing it.
@@ -599,6 +622,7 @@ impl<'a> Builder<'a> {
             output,
             tools: Tools::default(),
             keyring: PathBuf::from(KEYRING),
+            cachyos_keyring: PathBuf::from(CACHYOS_KEYRING),
             host_root: PathBuf::from("/"),
             replace: false,
             cancel,
@@ -608,6 +632,52 @@ impl<'a> Builder<'a> {
 
     fn run(&self, command: &mut Command, seconds: u64) -> Result<cmd::Output, String> {
         cmd::run_checked(command, Duration::from_secs(seconds), Some(self.cancel))
+    }
+
+    /// Whether the host's pacman uses CachyOS builds for x86-64-v3 or newer: its CPU then runs
+    /// the v3 ones, which the runtime uses too.
+    pub fn uses_cachyos(&self) -> bool {
+        fs::read_to_string(self.host_root.join("etc/pacman.conf")).is_ok_and(|text| {
+            text.lines().any(|line| {
+                line.trim()
+                    .strip_prefix("[cachyos")
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .is_some_and(|name| name.ends_with("-v3") || is_avx512_name(name))
+            })
+        })
+    }
+
+    fn repositories(&self) -> Vec<&'static str> {
+        let cachyos: &[&str] = if self.uses_cachyos() {
+            &CACHYOS_REPOSITORIES
+        } else {
+            &[]
+        };
+        cachyos.iter().chain(&REPOSITORIES).copied().collect()
+    }
+
+    /// CachyOS compresses its databases with zstd, which bsdtar reads and the tar crate does not.
+    fn download_database(&self, url: String, path: &Path) -> Result<(), String> {
+        self.download(&[url], path, None, false)?;
+        let mut magic = [0u8; 4];
+        let zstd = fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .is_ok()
+            && magic == [0x28, 0xb5, 0x2f, 0xfd];
+        if !zstd {
+            return Ok(());
+        }
+        let plain = path.with_extension("plain");
+        let mut source = std::ffi::OsString::from("@");
+        source.push(path);
+        self.run(
+            Command::new(&self.tools.bsdtar)
+                .arg("-cf")
+                .arg(&plain)
+                .arg(source),
+            120,
+        )?;
+        fs::rename(&plain, path).map_err(|error| format!("{}: {error}", path.display()))
     }
 
     /// Fetches the first location that works into `destination`, verifying `checksum`.
@@ -748,28 +818,28 @@ impl<'a> Builder<'a> {
                 .map_err(|error| format!("{}: {error}", directory.display()))?;
         }
         let config = scratch.path().join("pacman.conf");
+        let architecture = if self.uses_cachyos() {
+            "x86_64 x86_64_v3"
+        } else {
+            "x86_64"
+        };
         let mut text = format!(
-            "[options]\nArchitecture = x86_64\nRootDir = {}\nDBPath = {}\nLogFile = {}\nSigLevel = Never\n",
+            "[options]\nArchitecture = {architecture}\nRootDir = {}\nDBPath = {}\nLogFile = {}\nSigLevel = Never\n",
             root.display(),
             database.display(),
             scratch.path().join("pacman.log").display()
         );
-        for repository in REPOSITORIES {
-            text.push_str(&format!(
-                "[{repository}]\nServer = {mirror}/{repository}/os/x86_64\n"
-            ));
+        for repository in self.repositories() {
+            let server = repository_url(repository, mirror);
+            text.push_str(&format!("[{repository}]\nServer = {server}\n"));
         }
         fs::write(&config, text).map_err(|error| format!("{}: {error}", config.display()))?;
 
         let mut records = HashMap::new();
-        for repository in REPOSITORIES {
+        for repository in self.repositories() {
             let path = database.join("sync").join(format!("{repository}.db"));
-            self.download(
-                &[format!("{mirror}/{repository}/os/x86_64/{repository}.db")],
-                &path,
-                None,
-                false,
-            )?;
+            let url = format!("{}/{repository}.db", repository_url(repository, mirror));
+            self.download_database(url, &path)?;
             records.insert(repository, read_database(&path)?);
         }
         let roots: BTreeSet<String> = COMMON_PACKAGES
@@ -797,20 +867,29 @@ impl<'a> Builder<'a> {
         let cache = self.work.join("downloads");
         fs::create_dir_all(&cache).map_err(|error| format!("{}: {error}", cache.display()))?;
         let home = TempDir::new_in(&self.work, "signature-").map_err(|error| error.to_string())?;
-        let ring = home.path().join("archlinux.gpg");
-        self.run(
-            Command::new(&self.tools.gpg)
-                .args(["--no-options", "--homedir"])
-                .arg(home.path())
-                .args(["--batch", "--yes", "--dearmor", "--output"])
-                .arg(&ring)
-                .arg(&self.keyring),
-            30,
-        )?;
-        let mut archives = Vec::new();
         let packages = lock["packages"]
             .as_array()
             .ok_or("The lock lists no packages")?;
+        let dearmor = |keyring: &Path, name: &str| -> Result<PathBuf, String> {
+            let ring = home.path().join(name);
+            self.run(
+                Command::new(&self.tools.gpg)
+                    .args(["--no-options", "--homedir"])
+                    .arg(home.path())
+                    .args(["--batch", "--yes", "--dearmor", "--output"])
+                    .arg(&ring)
+                    .arg(keyring),
+                30,
+            )?;
+            Ok(ring)
+        };
+        let arch_ring = dearmor(&self.keyring, "archlinux.gpg")?;
+        let cachyos_ring = if packages.iter().any(is_cachyos_package) {
+            Some(dearmor(&self.cachyos_keyring, "cachyos.gpg")?)
+        } else {
+            None
+        };
+        let mut archives = Vec::new();
         for package in packages {
             let text = |key: &str| package[key].as_str().unwrap_or_default();
             let filename = text("filename");
@@ -853,12 +932,17 @@ impl<'a> Builder<'a> {
                     self.download(&urls, &signature, None, false)?;
                 }
             }
+            // A repository's packages are only trusted with that distribution's keys.
+            let ring = cachyos_ring
+                .as_ref()
+                .filter(|_| is_cachyos_package(package))
+                .unwrap_or(&arch_ring);
             let output = cmd::run(
                 Command::new(&self.tools.gpgv)
                     .arg("--homedir")
                     .arg(home.path())
                     .arg("--keyring")
-                    .arg(&ring)
+                    .arg(ring)
                     .arg(&signature)
                     .arg(&archive),
                 Duration::from_secs(30),
@@ -996,18 +1080,11 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|key| (key.clone(), BTreeSet::new()))
             .collect();
-        for repository in REPOSITORIES {
+        for repository in self.repositories() {
             let database = scratch.join(format!("{repository}.files"));
             if !database.exists() {
-                self.download(
-                    &[format!(
-                        "{}/{repository}/os/x86_64/{repository}.files",
-                        mirror.trim_end_matches('/')
-                    )],
-                    &database,
-                    None,
-                    false,
-                )?;
+                let url = format!("{}/{repository}.files", repository_url(repository, mirror));
+                self.download_database(url, &database)?;
             }
             let mut names: HashMap<String, String> = HashMap::new();
             let mut listings: HashMap<String, BTreeSet<(u32, String, bool)>> = HashMap::new();

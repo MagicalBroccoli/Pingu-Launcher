@@ -15,6 +15,12 @@ optional Tkinter module. Ambiguous providers fail instead of being guessed.
 The builder needs Arch Linux or CachyOS with `pacman`, `curl`, `gpg`/`gpgv`
 (with `archlinux-keyring`) and `bsdtar`.
 
+On a host whose `pacman.conf` lists CachyOS repositories for x86-64-v3, v4 or
+Zen 4, packages come from CachyOS's x86-64-v3 repositories first and from Arch
+for the rest, so that glibc and the graphics stack match the host's builds.
+CachyOS packages are checked against `cachyos-keyring`. The built-in locks list
+Arch packages, so the first `provision` there resolves a new lock.
+
 Everything lives in the data directory (`~/.local/share/pingu-runtime`, see the
 README): `runtime-generations/` holds the generations and the per-GPU
 `*-current` links, `runtime-builder/` holds downloads and scratch space and
@@ -31,7 +37,7 @@ pingu-launcher runtime build --gpu nvidia --offline
 Offline mode needs the archives and signatures in
 `runtime-builder/downloads`. Preserve this cache for long-term rebuilding;
 live mirrors can drop old packages (`--work DIR` selects another cache).
-Lockfiles also record Arch package-archive fallback URLs. `build` never changes
+Lockfiles also record package-archive fallback URLs. `build` never changes
 versions or the lock, and prints the generation directory. The directory name
 is derived from the lock, so the same lock always gives the same name.
 

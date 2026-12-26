@@ -298,7 +298,8 @@ This project builds on the work of others:
 - **[Slint](https://slint.dev)**: the launcher window.
 - **[Capstone](https://www.capstone-engine.org)**, liblzma, zstd, bzip2 and
   [musl libc](https://musl.libc.org): the static module helper.
-- **[Arch Linux](https://archlinux.org) packages**: the private runtime is built on your
+- **[Arch Linux](https://archlinux.org) and [CachyOS](https://cachyos.org) packages**: the
+  private runtime is built on your
   machine from their signed packages and is not redistributed here.
 - **Proton and Wine** by Valve, CodeWeavers and the Wine project, **GE-Proton** by
   GloriousEggroll, **proton-cachyos** by [CachyOS](https://cachyos.org), **umu-launcher**,

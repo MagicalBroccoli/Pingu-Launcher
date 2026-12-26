@@ -994,6 +994,92 @@ fn a_stale_lock_resolves_current_packages_and_records_the_new_lock() {
 }
 
 #[test]
+fn only_hosts_on_v3_or_newer_cachyos_builds_get_them() {
+    let scenario = Scenario::new("cachyos-levels", "2.44-1");
+    let cancel = Cancel::default();
+    let builder = scenario.builder(&cancel, &|_| {});
+    let pacman_conf = scenario.root.join("host/etc/pacman.conf");
+    fs::create_dir_all(pacman_conf.parent().unwrap()).unwrap();
+    for (repository, expected) in [
+        ("cachyos", false),
+        ("cachyos-v3", true),
+        ("cachyos-core-v4", true),
+        ("cachyos-extra-znver4", true),
+    ] {
+        fs::write(&pacman_conf, format!("[{repository}]\n[core]\n")).unwrap();
+        assert_eq!(builder.uses_cachyos(), expected, "{repository}");
+    }
+}
+
+#[test]
+fn a_cachyos_host_gets_the_cachyos_builds() {
+    if !bsdtar_available() {
+        return;
+    }
+    let scenario = Scenario::new("provision-cachyos", "2.44-2");
+    // An Arch lock of the same glibc is still resolved again.
+    let home = home_with_lock(&scenario, &scenario.glibc_lock());
+    let pacman_conf = scenario.root.join("host/etc/pacman.conf");
+    fs::create_dir_all(pacman_conf.parent().unwrap()).unwrap();
+    fs::write(pacman_conf, "[options]\n[cachyos-znver4]\n[core]\n").unwrap();
+    let glibc =
+        scenario.serve_package("glibc", "cachyos-v3", "2.44-2", &scenario.glibc_libraries());
+    scenario.serve_databases(&glibc, false);
+    scenario.serve_database(
+        "cachyos-v3.db",
+        &[(
+            "glibc-2.44-2/desc".into(),
+            desc(
+                "glibc",
+                "2.44-2",
+                glibc["filename"].as_str().unwrap(),
+                glibc["sha256"].as_str().unwrap(),
+                "c2ln",
+            ),
+        )],
+    );
+    scenario.serve_database("cachyos-core-v3.db", &[]);
+    scenario.serve_database("cachyos-extra-v3.db", &[]);
+    // CachyOS compresses its databases with zstd.
+    let database = scenario.repo.join("cachyos-v3.db");
+    let gzipped = scenario.repo.join("cachyos-v3.db.gz");
+    fs::rename(&database, &gzipped).unwrap();
+    let status = std::process::Command::new("bsdtar")
+        .args(["--zstd", "-cf"])
+        .arg(&database)
+        .arg(format!("@{}", gzipped.display()))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::write(scenario.root.join("pacman.out"), "cachyos-v3/glibc\n").unwrap();
+
+    let lines = Mutex::new(Vec::new());
+    provision(&scenario)
+        .run(&home, "nvidia", "2.44-2", &|line| {
+            lines.lock().unwrap().push(line.to_string())
+        })
+        .unwrap();
+    let lines = lines.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("not from this distribution")),
+        "{lines:?}"
+    );
+    let recorded: Value =
+        serde_json::from_slice(&fs::read(home.lock_override("nvidia")).unwrap()).unwrap();
+    let filename = "glibc-2.44-2-x86_64.pkg.tar.zst";
+    assert_eq!(recorded["packages"][0]["repository"], "cachyos-v3");
+    assert_eq!(
+        recorded["packages"][0]["urls"],
+        json!([
+            format!("https://mirror.cachyos.org/repo/x86_64_v3/cachyos-v3/{filename}"),
+            format!("https://archive.cachyos.org/archive/cachyos-v3/{filename}"),
+        ])
+    );
+}
+
+#[test]
 fn a_lock_missing_built_in_roots_is_resolved_again_keeping_its_extras() {
     if !bsdtar_available() {
         return;

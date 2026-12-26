@@ -523,13 +523,18 @@ impl Provision {
         builder.replace = replace;
         if let Some(keyring) = &self.keyring {
             builder.keyring = keyring.clone();
+            builder.cachyos_keyring = keyring.clone();
         }
         if let Some(host_root) = &self.host_root {
             builder.host_root = host_root.clone();
         }
 
         let missing = missing_roots(home, gpu);
-        let generation = if same_glibc(locked, host_glibc) && missing.is_empty() {
+        let from_cachyos = lock["packages"]
+            .as_array()
+            .is_some_and(|packages| packages.iter().any(builder::is_cachyos_package));
+        let same_source = from_cachyos == builder.uses_cachyos();
+        let generation = if same_glibc(locked, host_glibc) && same_source && missing.is_empty() {
             builder
                 .build_runtime(&lock, false)
                 .map_err(|failure| failure.to_string())?
@@ -538,6 +543,10 @@ impl Provision {
                 log(&format!(
                     "Locked glibc {locked} differs from the host's {host_glibc}; resolving current packages."
                 ));
+            } else if !same_source {
+                log(
+                    "The lock's packages are not from this distribution; resolving current packages.",
+                );
             } else {
                 log(&format!(
                     "The package list gained {}; resolving current packages.",
