@@ -172,8 +172,8 @@ pub(crate) fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
 fn word(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
 }
-/// Address of the bound import slot for `dll!name` in a mapped PE image.
-pub(crate) fn import_slot(base: usize, dll: &[u8], name: &[u8]) -> Option<usize> {
+/// The validated PE64 header and SizeOfImage of a live mapping.
+fn image_header(base: usize) -> Option<([u8; 152], usize)> {
     let dos = read::<64>(base)?;
     if &dos[..2] != b"MZ" {
         return None;
@@ -187,12 +187,19 @@ pub(crate) fn import_slot(base: usize, dll: &[u8], name: &[u8]) -> Option<usize>
         return None;
     }
     let size = word(&nt, 80)?;
+    (4096..=0x1000_0000).contains(&size).then_some((nt, size))
+}
+
+pub(crate) fn image_end(base: usize) -> Option<usize> {
+    let (_, size) = image_header(base)?;
+    base.checked_add(size)
+}
+
+/// Address of the bound import slot for `dll!name` in a mapped PE image.
+pub(crate) fn import_slot(base: usize, dll: &[u8], name: &[u8]) -> Option<usize> {
+    let (nt, size) = image_header(base)?;
     let directory = word(&nt, 144)?;
-    if !(4096..=0x1000_0000).contains(&size)
-        || directory == 0
-        || directory >= size
-        || name.len() > 63
-    {
+    if directory == 0 || directory >= size || name.len() > 63 {
         return None;
     }
     for index in 0..256 {
@@ -222,10 +229,12 @@ pub(crate) fn import_slot(base: usize, dll: &[u8], name: &[u8]) -> Option<usize>
                 continue;
             }
             let by_name = (entry as usize).checked_add(2)?;
-            if by_name.checked_add(64)? > size {
+            if by_name.checked_add(name.len())? > size {
                 continue;
             }
-            if read::<64>(base.checked_add(by_name)?)?[..name.len()] == *name {
+            let mut candidate = [0; 64];
+            let candidate = &mut candidate[..name.len()];
+            if read_slice(base.checked_add(by_name)?, candidate) && candidate == name {
                 return base.checked_add(first + slot * 8);
             }
         }
@@ -233,35 +242,20 @@ pub(crate) fn import_slot(base: usize, dll: &[u8], name: &[u8]) -> Option<usize>
     None
 }
 pub(crate) fn export(base: usize, dll: &[u8], name: &[u8]) -> Option<usize> {
-    let dos = read::<64>(base)?;
-    if &dos[..2] != b"MZ" {
-        return None;
-    }
-    let pe = word(&dos, 60)?;
-    if pe > 4096 {
-        return None;
-    }
-    let nt = read::<152>(base.checked_add(pe)?)?;
-    if &nt[..6] != b"PE\0\0\x64\x86" || &nt[24..26] != b"\x0b\x02" {
-        return None;
-    }
-    let size = word(&nt, 80)?;
+    let (nt, size) = image_header(base)?;
     let directory = word(&nt, 136)?;
     let directory_size = word(&nt, 140)?;
-    if !(4096..=0x1000_0000).contains(&size)
-        || directory == 0
-        || directory_size < 40
-        || directory.checked_add(directory_size)? > size
-    {
+    if directory == 0 || directory_size < 40 || directory.checked_add(directory_size)? > size {
         return None;
     }
     let dir = read::<40>(base.checked_add(directory)?)?;
     let dll_at = word(&dir, 12)?;
-    if dll_at.checked_add(32)? > size || dll.len() > 32 {
+    if dll_at.checked_add(dll.len())? > size || dll.len() > 32 {
         return None;
     }
-    let actual = read::<32>(base.checked_add(dll_at)?)?;
-    if !actual[..dll.len()].eq_ignore_ascii_case(dll) {
+    let mut actual = [0; 32];
+    let actual = &mut actual[..dll.len()];
+    if !read_slice(base.checked_add(dll_at)?, actual) || !actual.eq_ignore_ascii_case(dll) {
         return None;
     }
     let functions = word(&dir, 20)?;
@@ -285,10 +279,13 @@ pub(crate) fn export(base: usize, dll: &[u8], name: &[u8]) -> Option<usize> {
     }
     for index in 0..names {
         let rva = u32::from_le_bytes(read::<4>(base.checked_add(nt + index * 4)?)?) as usize;
-        if rva.checked_add(64)? > size {
-            return None;
+        // A shorter export name may end at the image boundary.
+        if rva.checked_add(name.len())? > size {
+            continue;
         }
-        if &read::<64>(base.checked_add(rva)?)?[..name.len()] != name {
+        let mut candidate = [0; 64];
+        let candidate = &mut candidate[..name.len()];
+        if !read_slice(base.checked_add(rva)?, candidate) || candidate != name {
             continue;
         }
         let ordinal = u16::from_le_bytes(read::<2>(base.checked_add(ot + index * 2)?)?) as usize;

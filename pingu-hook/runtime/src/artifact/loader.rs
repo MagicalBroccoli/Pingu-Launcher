@@ -31,7 +31,8 @@ use core::{
 
 static NTDLL_BASE: AtomicUsize = AtomicUsize::new(0);
 static KERNEL32_BASE: AtomicUsize = AtomicUsize::new(0);
-/// `kernel32` import slot for `RtlReleasePebLock`; `usize::MAX` if unusable.
+static KERNEL32_END: AtomicUsize = AtomicUsize::new(0);
+/// Bound `kernel32` import slot for `RtlReleasePebLock`, or zero while unknown.
 static SLOT: AtomicUsize = AtomicUsize::new(0);
 static SLOT_PATCHED: AtomicBool = AtomicBool::new(false);
 static REAL_RELEASE: AtomicUsize = AtomicUsize::new(0);
@@ -97,20 +98,34 @@ pub(crate) fn before_mprotect(address: usize, length: usize, protection: i32) {
         return;
     }
     let _errno = Errno::save();
-    let slot = match SLOT.load(Ordering::Acquire) {
-        0 => {
-            let found = crate::artifact::resolver::import_slot(
-                kernel32,
-                b"ntdll.dll",
-                b"RtlReleasePebLock\0",
-            )
-            .unwrap_or(usize::MAX);
-            SLOT.store(found, Ordering::Release);
-            found
+    let mut slot = SLOT.load(Ordering::Acquire);
+    if slot == 0 {
+        if length == 0 || address.saturating_add(length) <= kernel32 {
+            return;
         }
-        known => known,
-    };
-    if slot == usize::MAX || slot < address || slot - address >= length {
+        let mut end = KERNEL32_END.load(Ordering::Acquire);
+        if end == 0 {
+            let Some(image_end) = crate::artifact::resolver::image_end(kernel32) else {
+                return;
+            };
+            end = image_end;
+            KERNEL32_END.store(end, Ordering::Release);
+        }
+        if address >= end {
+            return;
+        }
+        // Wine can protect the header before it maps the imports, so only a hit is cached.
+        let Some(found) = crate::artifact::resolver::import_slot(
+            kernel32,
+            b"ntdll.dll",
+            b"RtlReleasePebLock\0",
+        ) else {
+            return;
+        };
+        SLOT.store(found, Ordering::Release);
+        slot = found;
+    }
+    if slot < address || slot - address >= length {
         return;
     }
     let Some(real) =
@@ -973,6 +988,71 @@ mod tests {
             let word = (address - self.words.as_ptr() as usize) / 8;
             self.set(word, flink, blink);
         }
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn retries_kernel32_import_after_its_page_becomes_readable() {
+        // Image observations and the import cache live for the whole process.
+        const CHILD: &str = "PINGU_TEST_STAGED_KERNEL32";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .env("PINGU_HOOK_PATH", "artifact")
+                .args(["--exact", "artifact::loader::tests::retries_kernel32_import_after_its_page_becomes_readable"])
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("test result: ok. 1 passed;"), "{stdout}");
+            return;
+        }
+
+        const PAGE: usize = 4096;
+        let mut image = [0u8; 2 * PAGE];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x80..0x86].copy_from_slice(b"PE\0\0\x64\x86");
+        image[0x98..0x9a].copy_from_slice(b"\x0b\x02");
+        for (offset, value) in [
+            (60, 0x80u32),
+            (0xd0, image.len() as u32),
+            (0x110, 0x1000),
+            (0x1000, 0x1100),
+            (0x100c, 0x1180),
+            (0x1010, 0x1200),
+            (0x1100, 0x1300),
+        ] {
+            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        image[0x1180..0x118a].copy_from_slice(b"ntdll.dll\0");
+        let name = b"RtlReleasePebLock\0";
+        image[0x1302..0x1302 + name.len()].copy_from_slice(name);
+
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let mapping = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                image.len(),
+                rw,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(mapping, libc::MAP_FAILED);
+        let base = mapping as usize;
+        let imports = unsafe { mapping.byte_add(PAGE) };
+        unsafe { core::ptr::copy_nonoverlapping(image.as_ptr(), mapping.cast(), image.len()) };
+        assert_eq!(unsafe { libc::mprotect(imports, PAGE, libc::PROT_NONE) }, 0);
+
+        observe_image(b"kernel32.dll", base);
+        // No exports are needed to find the import slot.
+        observe_image(b"ntdll.dll", image.as_ptr() as usize);
+        before_mprotect(base, PAGE, libc::PROT_READ);
+        assert_eq!(unsafe { libc::mprotect(imports, PAGE, rw) }, 0);
+        before_mprotect(base + image.len(), PAGE, libc::PROT_READ);
+        assert_eq!(SLOT.load(Ordering::Acquire), 0);
+        before_mprotect(imports as usize, PAGE, libc::PROT_READ);
+        assert_eq!(SLOT.load(Ordering::Acquire), base + 0x1200);
+        assert_eq!(unsafe { libc::munmap(mapping, image.len()) }, 0);
     }
 
     #[test]
