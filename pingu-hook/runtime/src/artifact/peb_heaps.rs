@@ -46,7 +46,8 @@ type Create =
 type Destroy = unsafe extern "win64" fn(usize) -> usize;
 type GetHeaps = unsafe extern "win64" fn(u32, *mut usize) -> u32;
 type LockHeap = unsafe extern "win64" fn(usize) -> u8;
-type Protect = unsafe extern "win64" fn(isize, *mut usize, *mut usize, u32, *mut u32) -> i32;
+pub(crate) type Protect =
+    unsafe extern "win64" fn(isize, *mut usize, *mut usize, u32, *mut u32) -> i32;
 
 const PAGE_READWRITE: u32 = 4;
 
@@ -131,7 +132,7 @@ unsafe extern "win64" fn destroy_hook(heap: usize) -> usize {
 
 /// Write one 8-byte import slot through `NtProtectVirtualMemory`. Fails,
 /// without leaving the page writable, unless the protection is restored.
-unsafe fn write_slot(protect: Protect, slot: usize, value: usize) -> bool {
+pub(crate) unsafe fn write_slot(protect: Protect, slot: usize, value: usize) -> bool {
     let (mut address, mut size, mut old) = (slot, 8usize, 0u32);
     if unsafe { protect(-1, &mut address, &mut size, PAGE_READWRITE, &mut old) } != 0 {
         return false;
