@@ -111,7 +111,9 @@ upgrading, or prepare the new module for a different installed kernel and boot
 that kernel. The module takes no required parameters: remove
 `/etc/modprobe.d/pingu-policy.conf` of version 0.3.0 first, because `modprobe`
 refuses to load the module with its options. When an older version is loaded,
-`pingu-launcher --check` lists the update steps.
+`pingu-launcher --check` lists the update steps. `module install` removes the
+other versions from DKMS and from `/usr/src`; `dkms remove` alone keeps the
+sources, and the distribution's DKMS hook builds them again at the next kernel update.
 
 The module does three jobs, each only where the machine needs it: the exact XCR0
 restriction (CPUs whose XCR0 is wider than 7; only games that need AVX-512 hidden need it), the real `SGDT`/`SIDT` limits while UMIP

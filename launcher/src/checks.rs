@@ -729,7 +729,10 @@ fn module_update_steps(sys: &Sys, loaded: Option<&str>, version: &str) -> String
             );
         }
         if let Some(loaded) = loaded {
-            let _ = writeln!(text, "sudo dkms remove pingu-policy/{loaded} --all");
+            let _ = writeln!(
+                text,
+                "sudo dkms remove pingu-policy/{loaded} --all\nsudo rm -r /usr/src/pingu-policy-{loaded}"
+            );
         }
         let _ = write!(
             text,

@@ -369,14 +369,23 @@ pub fn plan(sys: &Sys, module: Module) -> Vec<Step> {
     if sys.exists(OPTIONS_FILE) {
         steps.push(Step::RemoveFile(OPTIONS_FILE));
     }
-    if let Some(loaded) = loaded_version(sys, module)
-        && loaded != version
-        && sys.exists(&module.dkms_tree(&loaded))
-    {
-        steps.push(Step::DkmsRemove {
-            package: module.package(),
-            version: loaded,
-        });
+    // The pacman hook builds every version it finds in /usr/src, so the others go with their sources.
+    let package = module.package();
+    for other in subdirectories(sys, &format!("/var/lib/dkms/{package}")) {
+        if other != version {
+            steps.push(Step::DkmsRemove {
+                package,
+                version: other,
+            });
+        }
+    }
+    for name in subdirectories(sys, "/usr/src") {
+        if name
+            .strip_prefix(&format!("{package}-"))
+            .is_some_and(|other| other != version)
+        {
+            steps.push(Step::RemoveTree(format!("/usr/src/{name}")));
+        }
     }
     // pingu_policy took over the deprecated module's work; what is loaded keeps running until reboot.
     let legacy = legacy_cpuid(sys);
@@ -1093,6 +1102,9 @@ mod tests {
         let sys = machine("install-upgrade");
         write(&sys, "sys/module/pingu_policy/version", "0.3.0\n");
         write(&sys, "var/lib/dkms/pingu-policy/0.3.0/source", "");
+        write(&sys, "usr/src/pingu-policy-0.3.0/dkms.conf", "");
+        // Removed from DKMS by hand, which leaves the sources behind.
+        write(&sys, "usr/src/pingu-policy-0.4.0/dkms.conf", "");
         write(
             &sys,
             "etc/modprobe.d/pingu-policy.conf",
@@ -1111,6 +1123,8 @@ mod tests {
                     package: "pingu-policy",
                     version: "0.3.0".into()
                 },
+                Step::RemoveTree("/usr/src/pingu-policy-0.3.0".into()),
+                Step::RemoveTree("/usr/src/pingu-policy-0.4.0".into()),
                 Step::Export,
                 Step::DkmsAdd,
                 Step::DkmsInstall,
