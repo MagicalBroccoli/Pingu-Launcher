@@ -1,3 +1,27 @@
+## v0.6.0 (2026-12-26)
+
+### Feat
+
+- **launcher**: download the SteamOS module instead of embedding it
+- **launcher**: build the runtime from the CachyOS x86-64-v3 repositories on CachyOS
+
+### Fix
+
+- **launcher**: remove other pingu-policy versions on module install
+- **pingu-hook**: adopt a PEB->Ldr swap made after the Artifact DllMain
+- **pingu-hook**: let Wine serve performance counter reads directly
+- **pingu-hook**: take the next bridge stack when the slot is busy
+- **pingu-hook**: retry the kernel32 import lookup while Wine maps the image
+- **pingu-hook**: report single-step after an emulated CPUID at the right address
+- **pingu-hook**: keep RWX pages writable after patching INT 2E
+- **pingu-hook**: keep one-shot signal handlers consistent
+- **pingu-hook**: give Wine 16 CPUs on small hosts and keep performance cores
+- **pingu-hook**: recognize grouped and upper case DLL overrides
+- **pingu-policy**: keep kernel IBT on so CPU hotplug and suspend work
+- **steamos**: keep building modules for kernels the channels no longer list
+- **launcher**: accept a runtime glibc that provides the host symbol versions
+- **launcher**: take missing runtime libraries from the standard directories
+
 ## v0.5.1 (2026-12-04)
 
 ### Fix
