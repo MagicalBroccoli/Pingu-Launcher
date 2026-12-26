@@ -484,7 +484,7 @@ unsafe extern "C" fn dispatcher_target(
 
 /// Private stacks for the bridge's Rust selector, one slot per Windows thread
 /// id (`TEB.ClientId.UniqueThread`, a multiple of four). The first word of a
-/// slot is a spin lock, so two threads that share a slot only serialize. The
+/// slot is a spin lock, and a thread that finds it held takes the next one. The
 /// array lives in `.bss`, so only the pages a thread actually uses are ever
 /// committed.
 const BRIDGE_STACK_SLOTS: usize = 1024;
@@ -522,16 +522,19 @@ unsafe extern "C" fn dispatcher_bridge() {
         // never touches user stack on Windows. All registers are already saved
         // in the frame, so RAX and R15 are free (R15 is callee-saved and holds
         // the stack slot across the call).
-        "lea r15, [rip + {stacks}]",
         "mov rax, gs:[0x48]",
         "shr rax, 2",
         "and eax, {slot_mask}",
         "shl rax, {slot_shift}",
-        "add r15, rax",
+        // Probe on while busy, so a preempted owner cannot stall a colliding thread.
         "3:",
+        "lea r15, [rip + {stacks}]",
+        "add r15, rax",
         "lock bts dword ptr [r15], 0",
         "jnc 4f",
         "pause",
+        "add eax, {slot_size}",
+        "and eax, {offset_mask}",
         "jmp 3b",
         "4:",
         "lea rsp, [r15 + {slot_size}]",
@@ -579,6 +582,7 @@ unsafe extern "C" fn dispatcher_bridge() {
         target = sym dispatcher_target,
         stacks = sym BRIDGE_STACKS,
         slot_mask = const BRIDGE_STACK_SLOTS - 1,
+        offset_mask = const (BRIDGE_STACK_SLOTS - 1) << BRIDGE_STACK_SHIFT,
         slot_shift = const BRIDGE_STACK_SHIFT,
         slot_size = const 1usize << BRIDGE_STACK_SHIFT,
         clear_flags = const -0x882i32,
@@ -739,9 +743,20 @@ mod tests {
     fn bridge_selector_runs_off_the_callers_stack() {
         // The bridge reads the Windows thread id from gs:[0x48], so give this
         // thread a fake TEB. GS is per-thread and unused by the test harness.
-        let result = std::thread::spawn(|| {
+        // Hold the last slot so the selector must wrap to the first.
+        let last = super::BRIDGE_STACK_SLOTS - 1;
+        let lock = unsafe {
+            &*core::ptr::addr_of!(super::BRIDGE_STACKS)
+                .cast::<u8>()
+                .add(last << super::BRIDGE_STACK_SHIFT)
+                .cast::<core::sync::atomic::AtomicU32>()
+        };
+        use core::sync::atomic::Ordering;
+        assert_eq!(lock.swap(1, Ordering::SeqCst), 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
             let mut teb = [0u64; 0x20];
-            teb[0x48 / 8] = 0x154;
+            teb[0x48 / 8] = (last * 4) as u64;
             assert_eq!(
                 unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1001i64, teb.as_mut_ptr()) },
                 0
@@ -784,17 +799,20 @@ mod tests {
             let lock_released = unsafe {
                 core::ptr::addr_of!(super::BRIDGE_STACKS)
                     .cast::<u32>()
-                    .add((0x154 / 4) << 13)
                     .read_volatile()
             };
             assert_eq!(
                 unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1001i64, 0usize) },
                 0
             );
+            let _ = sender.send(());
             (untouched, lock_released)
-        })
-        .join()
-        .unwrap();
+        });
+        // Release on timeout too, so a regression fails instead of hanging.
+        let completed = receiver.recv_timeout(std::time::Duration::from_secs(5));
+        assert_eq!(lock.swap(0, Ordering::SeqCst), 1);
+        let result = worker.join().unwrap();
+        completed.expect("selector stalled on a busy slot");
         assert_eq!(
             result.0, 1,
             "the caller's stack below the frame was written"
