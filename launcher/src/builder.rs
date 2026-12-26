@@ -987,7 +987,8 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|item| (item.bits, item.name.clone()))
             .collect();
-        let mut matches: BTreeMap<(u32, String), BTreeSet<String>> = wanted
+        // The flag marks a copy below the library directory, which sorts after a direct one.
+        let mut matches: BTreeMap<(u32, String), BTreeSet<(bool, String)>> = wanted
             .iter()
             .map(|key| (key.clone(), BTreeSet::new()))
             .collect();
@@ -1005,7 +1006,7 @@ impl<'a> Builder<'a> {
                 )?;
             }
             let mut names: HashMap<String, String> = HashMap::new();
-            let mut listings: HashMap<String, BTreeSet<(u32, String)>> = HashMap::new();
+            let mut listings: HashMap<String, BTreeSet<(u32, String, bool)>> = HashMap::new();
             each_archive_file(&database, |entry, content| {
                 let Some((owner, file)) = entry.rsplit_once('/') else {
                     return Ok(());
@@ -1022,17 +1023,18 @@ impl<'a> Builder<'a> {
                     "files" => {
                         let mut selected = BTreeSet::new();
                         for filename in parse_fields(&content).get("FILES").into_iter().flatten() {
-                            let bits = if filename.starts_with("usr/lib32/") {
-                                32
-                            } else if filename.starts_with("usr/lib/") {
-                                64
-                            } else {
-                                0
-                            };
-                            let base = filename.rsplit('/').next().unwrap_or(filename);
+                            let (bits, path) =
+                                if let Some(path) = filename.strip_prefix("usr/lib32/") {
+                                    (32, path)
+                                } else if let Some(path) = filename.strip_prefix("usr/lib/") {
+                                    (64, path)
+                                } else {
+                                    continue;
+                                };
+                            let base = path.rsplit('/').next().unwrap_or(path);
                             let key = (bits, base.to_string());
                             if wanted.contains(&key) {
-                                selected.insert(key);
+                                selected.insert((key.0, key.1, base != path));
                             }
                         }
                         if !selected.is_empty() {
@@ -1047,15 +1049,21 @@ impl<'a> Builder<'a> {
                 let Some(name) = names.get(&owner) else {
                     continue;
                 };
-                for key in keys {
-                    if let Some(found) = matches.get_mut(&key) {
-                        found.insert(name.clone());
+                for (bits, base, nested) in keys {
+                    if let Some(found) = matches.get_mut(&(bits, base)) {
+                        found.insert((nested, name.clone()));
                     }
                 }
             }
         }
         let mut providers = BTreeSet::new();
-        for (key, candidates) in matches {
+        for (key, found) in matches {
+            let best = found.first().map(|(nested, _)| *nested);
+            let candidates: BTreeSet<String> = found
+                .into_iter()
+                .filter(|(nested, _)| Some(*nested) == best)
+                .map(|(_, name)| name)
+                .collect();
             if candidates.len() != 1 {
                 return Err(format!(
                     "Cannot choose a unique package for {} ({}-bit): {:?}; specify an extra package",

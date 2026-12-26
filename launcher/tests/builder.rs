@@ -354,6 +354,15 @@ impl Scenario {
                     ));
                 }
                 if repository == "extra" {
+                    // A private copy, like the libgomp.so.1 that julia bundles.
+                    files.push((
+                        "bundler-1-1/desc".into(),
+                        desc("bundler", "1-1", "bundler.pkg.tar.zst", "", ""),
+                    ));
+                    files.push((
+                        "bundler-1-1/files".into(),
+                        "%FILES%\nusr/lib/bundler/libextra.so.1\n".into(),
+                    ));
                     files.push(("extralib-1-1/desc".into(), extra[0].1.clone()));
                     files.push((
                         "extralib-1-1/files".into(),
