@@ -30,6 +30,7 @@ use core::{
 };
 
 static NTDLL_BASE: AtomicUsize = AtomicUsize::new(0);
+static WINE_QPC: AtomicUsize = AtomicUsize::new(0);
 static KERNEL32_BASE: AtomicUsize = AtomicUsize::new(0);
 static KERNEL32_END: AtomicUsize = AtomicUsize::new(0);
 /// Bound `kernel32` import slot for `RtlReleasePebLock`, or zero while unknown.
@@ -69,6 +70,16 @@ const ENTRY_FLAGS: usize = 0x68;
 const ENTRY_LOAD_COUNT: usize = 0x6c;
 // PEB_LDR_DATA list heads: load, memory and initialization order.
 const HEADS: [usize; 3] = [0x10, 0x20, 0x30];
+
+/// Wine's `NtQueryPerformanceCounter` stub, or zero.
+pub(crate) fn resolve_wine_qpc(ntdll: usize) -> usize {
+    crate::artifact::resolver::export(ntdll, b"ntdll.dll\0", b"NtQueryPerformanceCounter\0")
+        .unwrap_or(0)
+}
+
+pub(crate) fn wine_qpc() -> u64 {
+    WINE_QPC.load(Ordering::Acquire) as u64
+}
 
 /// Record image bases from the mmap observer (Unix side: memory only).
 pub(crate) fn observe_image(name: &[u8], address: usize) {
@@ -240,6 +251,8 @@ fn early_boundary() {
         .and_then(|e| peek(e + ENTRY_DLL_BASE))
         .filter(|&b| b != 0)
         .unwrap_or_else(|| NTDLL_BASE.load(Ordering::Acquire));
+    // Resolved by name because service numbers differ between Wine builds.
+    WINE_QPC.store(resolve_wine_qpc(ntdll), Ordering::Release);
     if !crate::artifact::resolver::unwind_registered()
         && !crate::artifact::resolver::register_unwind_function_alone(ntdll, function)
     {

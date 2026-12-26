@@ -166,6 +166,7 @@ pub(super) fn reserve(stack: u64, rip: u64) -> bool {
         unsafe { (*head).owner_pid.store(pid, Ordering::Release) };
     }
 
+    retire_blocks(head, stack);
     let mut block = head;
     loop {
         let current = unsafe { &*block };

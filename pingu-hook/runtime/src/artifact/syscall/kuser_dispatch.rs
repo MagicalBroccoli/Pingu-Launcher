@@ -120,15 +120,22 @@ unsafe fn dispatcher_target_for_process(
     entry_rsp: u64,
     original: u64,
     artifact: bool,
+    qpc: u64,
 ) -> u64 {
     let _dispatch_guard = unsafe { crate::artifact::wine_dispatch_guard() };
     if !artifact || original == 0 {
         return original;
     }
     let trap_rsp = entry_rsp.saturating_add(8);
-    super::flags::retire(trap_rsp);
+
+    // Replaying every counter read through SIGSYS stalls South Park's combat.
+    if qpc != 0 && stub_for_return(return_address) == Some(qpc) {
+        super::flags::retire(trap_rsp);
+        return original;
+    }
 
     let Some(raw) = find_artifact_wine_syscall(return_address, service) else {
+        super::flags::retire(trap_rsp);
         return original;
     };
     let trap_rip = raw.saturating_add(2);
@@ -158,7 +165,16 @@ unsafe fn dispatcher_target_for_frame(
         frame.xmm[5] = [0, 0];
         return original;
     }
-    unsafe { dispatcher_target_for_process(return_address, service, entry_rsp, original, artifact) }
+    unsafe {
+        dispatcher_target_for_process(
+            return_address,
+            service,
+            entry_rsp,
+            original,
+            artifact,
+            crate::artifact::loader::wine_qpc(),
+        )
+    }
 }
 
 /// Private stacks for the bridge's Rust selector, one slot per Windows thread
@@ -414,7 +430,7 @@ pub(super) fn install() -> bool {
 mod tests {
     #[cfg(not(miri))]
     struct WineCallStub {
-        code: Box<[u8; 256]>,
+        code: Box<[u8; 4096]>,
         stack: Box<[u64; 2]>,
     }
 
@@ -425,7 +441,7 @@ mod tests {
         const ORIGINAL: u64 = 0x1122_3344_5566;
 
         fn new() -> Self {
-            let mut code = Box::new([0x90; 256]);
+            let mut code = Box::new([0x90; 4096]);
             code[Self::START..Self::START + 32].copy_from_slice(&[
                 0x4c, 0x8b, 0xd1, 0xb8, 0x46, 0x02, 0x00, 0x00, 0xf6, 0x04, 0x25, 0x08, 0x03, 0xfe,
                 0x7f, 0x01, 0x75, 0x03, 0x0f, 0x05, 0xc3, 0xeb, 0x01, 0xc3, 0xff, 0x14, 0x25, 0x00,
@@ -437,6 +453,10 @@ mod tests {
         }
 
         fn select(&self, service: u64, original: u64, artifact: bool) -> u64 {
+            self.select_with_clock(service, original, artifact, 0)
+        }
+
+        fn select_with_clock(&self, service: u64, original: u64, artifact: bool, qpc: u64) -> u64 {
             unsafe {
                 super::dispatcher_target_for_process(
                     self.stack[0],
@@ -444,6 +464,7 @@ mod tests {
                     self.stack.as_ptr() as u64,
                     original,
                     artifact,
+                    qpc,
                 )
             }
         }
@@ -451,6 +472,49 @@ mod tests {
         fn raw_address(&self) -> u64 {
             (unsafe { self.code.as_ptr().add(Self::START + 0x12) }) as u64
         }
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn only_the_resolved_wine_counter_uses_the_original_dispatcher() {
+        let mut clock = WineCallStub::new();
+        let other = WineCallStub::new();
+        let image = &mut clock.code;
+        image[..128].fill(0);
+        image[160..].fill(0);
+        image[..2].copy_from_slice(b"MZ");
+        image[60..64].copy_from_slice(&0x100u32.to_le_bytes());
+        image[0x100..0x106].copy_from_slice(b"PE\0\0\x64\x86");
+        image[0x118..0x11a].copy_from_slice(b"\x0b\x02");
+        for (at, value) in [
+            (0x150, 4096u32),
+            (0x188, 0x200),
+            (0x18c, 40),
+            (0x20c, 0x300),
+            (0x214, 1),
+            (0x218, 2),
+            (0x21c, 0x340),
+            (0x220, 0x350),
+            (0x224, 0x360),
+            (0x340, WineCallStub::START as u32),
+            (0x350, 4094),
+            (0x354, 4068),
+        ] {
+            image[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        image[0x300..0x30a].copy_from_slice(b"ntdll.dll\0");
+        image[4094..].copy_from_slice(b"A\0");
+        let base = image.as_ptr() as usize;
+        assert_eq!(crate::artifact::loader::resolve_wine_qpc(base), 0);
+        image[4068..4094].copy_from_slice(b"NtQueryPerformanceCounter\0");
+        std::hint::black_box(&image);
+        let qpc = crate::artifact::loader::resolve_wine_qpc(base) as u64;
+        assert_eq!(qpc, (base + WineCallStub::START) as u64);
+        let select = |stub: &WineCallStub| {
+            stub.select_with_clock(WineCallStub::SERVICE, WineCallStub::ORIGINAL, true, qpc)
+        };
+        assert_eq!(select(&clock), WineCallStub::ORIGINAL);
+        assert_eq!(select(&other), other.raw_address() | super::RAW_TARGET_TAG);
     }
 
     #[cfg(not(miri))]
