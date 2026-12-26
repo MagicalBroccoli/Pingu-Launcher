@@ -590,6 +590,41 @@ fn apply_cpuid_output(registers: &mut [greg_t; 23], output: CpuidOutput) {
         CpuidOutput::ArtifactReady => registers[libc::REG_RAX as usize] = 1,
     }
     registers[libc::REG_RIP as usize] = registers[libc::REG_RIP as usize].wrapping_add(2);
+    deliver_pending_single_step(registers);
+}
+
+const TRAP_FLAG: greg_t = 0x100;
+/// Compat mode cannot run the 64-bit jump below and keeps the plain `rip + 2` return.
+const USER_CS_64: greg_t = 0x33;
+/// Below the SysV red zone.
+const SINGLE_STEP_SLOT: u64 = 136;
+
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl pingu_single_step_jump",
+    ".hidden pingu_single_step_jump",
+    "pingu_single_step_jump:",
+    "    jmp qword ptr [rsp - 136]",
+);
+
+unsafe extern "C" {
+    fn pingu_single_step_jump();
+}
+
+/// Hardware raises TF's #DB right after CPUID, but returning to `rip + 2` runs one
+/// more instruction first. Through a single jump the trap reports `rip + 2`.
+fn deliver_pending_single_step(registers: &mut [greg_t; 23]) {
+    if registers[libc::REG_EFL as usize] & TRAP_FLAG == 0
+        || registers[libc::REG_CSGSFS as usize] & 0xffff != USER_CS_64
+    {
+        return;
+    }
+    let target = registers[libc::REG_RIP as usize] as u64;
+    let slot = (registers[libc::REG_RSP as usize] as u64).wrapping_sub(SINGLE_STEP_SLOT);
+    if crate::procmem::write_u64(slot, target) {
+        registers[libc::REG_RIP as usize] = pingu_single_step_jump as *const () as greg_t;
+    }
 }
 
 pub(crate) unsafe extern "C" fn cpuid_sigsegv_handler(
@@ -774,6 +809,27 @@ mod int2e_signal_tests {
 #[cfg(test)]
 mod artifact_cpuid_output_tests {
     use super::{CpuidOutput, apply_cpuid_output};
+
+    #[test]
+    fn single_step_returns_through_a_jump_to_the_next_instruction() {
+        let mut stack = [0u64; 32];
+        let rsp = stack.as_mut_ptr_range().end as u64;
+        for (flags, cs, redirected) in [
+            (0x302, 0x002b_0000_0000_0033, true),
+            (0x202, 0x33, false),
+            (0x302, 0x23, false),
+        ] {
+            let mut registers = [0; 23];
+            registers[libc::REG_RIP as usize] = 0x140001000;
+            registers[libc::REG_RSP as usize] = rsp as libc::greg_t;
+            registers[libc::REG_EFL as usize] = flags;
+            registers[libc::REG_CSGSFS as usize] = cs;
+            apply_cpuid_output(&mut registers, CpuidOutput::ArtifactReady);
+            let jumped = registers[libc::REG_RIP as usize] != 0x140001002;
+            assert_eq!(jumped, redirected, "flags {flags:#x} cs {cs:#x}");
+        }
+        assert_eq!(stack[stack.len() - 17], 0x140001002);
+    }
 
     #[test]
     fn artifact_ready_preserves_every_incoming_register_except_rax_and_next_rip() {
