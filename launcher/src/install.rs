@@ -444,6 +444,9 @@ fn steamos_plan(sys: &Sys, module: Module) -> Vec<Step> {
     if !installed_for_running_kernel(sys, module) {
         steps.push(Step::Download);
     }
+    if kvm_lazy_missing(sys) {
+        steps.push(Step::KvmLazy);
+    }
     steps.push(Step::LoaderFiles);
     steps.push(Step::Systemd(&["daemon-reload"]));
     steps.push(Step::Systemd(&["enable", STEAMOS_UNIT]));
@@ -479,6 +482,8 @@ fn local_plan(sys: &Sys, module: Module) -> Vec<Step> {
 /// The kvm option that leaves SVM free until a virtual machine exists; kernels before 6.16 always behave so.
 pub const KVM_LAZY_FILE: &str = "/etc/modprobe.d/pingu-kvm-lazy.conf";
 const KVM_LAZY_TEXT: &str = "# Written by pingu-launcher. kvm claims SVM only while a virtual machine exists, so the CPUID faulting\n# emulation of pingu_policy can use SVM in between. A virtual machine cannot start while a game runs.\noptions kvm enable_virt_at_load=0\n";
+/// SteamOS updates drop every file in /etc that no keep list names.
+const KEEP_FILE: &str = "/etc/atomic-update.conf.d/pingu-launcher.conf";
 
 /// Whether the CPUID faulting emulation of pingu_policy will run here: an AMD CPU with SVM that cannot fault CPUID itself.
 pub fn needs_kvm_lazy(sys: &Sys) -> bool {
@@ -501,6 +506,11 @@ fn write_kvm_lazy(sys: &Sys) -> Result<(), String> {
     let path = sys.path(KVM_LAZY_FILE);
     assets::install(&path, KVM_LAZY_TEXT.as_bytes(), 0o644)
         .map_err(|error| format!("{}: {error}", path.display()))?;
+    if sys.is_steamos() {
+        let keep = sys.path(KEEP_FILE);
+        assets::install(&keep, format!("{KVM_LAZY_FILE}\n").as_bytes(), 0o644)
+            .map_err(|error| format!("{}: {error}", keep.display()))?;
+    }
     let eager = |sys: &Sys| {
         sys.read("/sys/module/kvm/parameters/enable_virt_at_load")
             .is_some_and(|text| text.trim() == "Y")
@@ -924,8 +934,10 @@ pub fn uninstall_plan(sys: &Sys) -> Vec<Removal> {
         if sys.exists(STEAMOS_BASE) {
             steps.push(Removal::Tree(STEAMOS_BASE.to_string()));
         }
-        if sys.exists(KVM_LAZY_FILE) {
-            steps.push(Removal::File(KVM_LAZY_FILE.to_string()));
+        for file in [KVM_LAZY_FILE, KEEP_FILE] {
+            if sys.exists(file) {
+                steps.push(Removal::File(file.to_string()));
+            }
         }
         return steps;
     }
@@ -1634,6 +1646,29 @@ mod tests {
         write(&sys, "etc/systemd/system/pingu-modules.service", "");
         write(&sys, "etc/modprobe.d/pingu-kvm-lazy.conf", "");
         assert!(uninstall_plan(&sys).contains(&Removal::File(KVM_LAZY_FILE.into())));
+    }
+
+    #[test]
+    fn steamos_makes_kvm_lazy_and_keeps_that_across_updates() {
+        let mut sys = steamos("install-steamos-kvm-lazy");
+        write(
+            &sys,
+            "proc/cpuinfo",
+            "vendor_id\t: AuthenticAMD\nflags\t\t: fpu svm\n",
+        );
+        sys.cpuid_faulting = || false;
+        assert_eq!(
+            plan(&sys, Module::Policy)[..3],
+            [Step::Download, Step::KvmLazy, Step::LoaderFiles]
+        );
+        write_kvm_lazy(&sys).unwrap();
+        assert_eq!(
+            sys.read(KEEP_FILE).as_deref(),
+            Some("/etc/modprobe.d/pingu-kvm-lazy.conf\n")
+        );
+        let removals = uninstall_plan(&sys);
+        assert!(removals.contains(&Removal::File(KVM_LAZY_FILE.into())));
+        assert!(removals.contains(&Removal::File(KEEP_FILE.into())));
     }
 
     #[test]

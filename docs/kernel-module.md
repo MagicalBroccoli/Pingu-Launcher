@@ -168,7 +168,9 @@ of the running kernel build, checks its signature and checksum, stores it below
 the launcher there, installs and enables `pingu-modules.service`, restarts it and runs the
 self test. SteamOS copies `/var` to the other slot on every update and keeps
 `/etc/systemd/system/*.service` and `*.wants`, so the install survives updates and a
-rollback to the previous slot. At boot the service loads the module of the running kernel
+rollback to the previous slot. Other files in `/etc` are dropped, so the installation names
+its KVM option (see CPUID Fault Emulation) in
+`/etc/atomic-update.conf.d/pingu-launcher.conf`. At boot the service loads the module of the running kernel
 build with `insmod`, so no `depmod` index is needed, and the kernel's vermagic and the
 module's build identity check refuse a module for any other kernel. After an update with a
 new kernel the loader starts `pingu-launcher module rebuild`, which downloads the module
