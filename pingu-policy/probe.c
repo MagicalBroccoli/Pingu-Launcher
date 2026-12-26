@@ -46,6 +46,9 @@ module_param_named(umip_fixup, umip_fixup_active, bool, 0444);
 static bool emulate_cpuid_fault = true;
 module_param(emulate_cpuid_fault, bool, 0444);
 MODULE_PARM_DESC(emulate_cpuid_fault, "Start the SVM based CPUID faulting emulation when the CPU lacks the feature (default: Y)");
+static bool force_xcr0_hooks;
+module_param(force_xcr0_hooks, bool, 0444);
+MODULE_PARM_DESC(force_xcr0_hooks, "Patch the kernel entries even when XCR0 has nothing to restrict, for the VM test (default: N)");
 static int cpuid_fault_state = CPUID_FAULT_UNAVAILABLE;
 
 static int get_cpuid_fault(char *buffer, const struct kernel_param *parameter)
@@ -636,7 +639,7 @@ static int __init __nocfi xcr0_probe_init(void)
 	}
 	cpuid_fault_state = result;
 	/* A kernel that already runs with XCR0 7 has nothing to restrict. */
-	if (normal_xcr0 != 7) {
+	if (normal_xcr0 != 7 || force_xcr0_hooks) {
 		result = policy_ibt_off();
 		if (!result) {
 			result = xcr0_probe_setup();
@@ -659,7 +662,7 @@ static int __init __nocfi xcr0_probe_init(void)
 
 module_init(xcr0_probe_init);
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.0");
+MODULE_VERSION("0.5.1");
 MODULE_INFO(xcr0_build_id, XCR0_PROFILE_BUILD_ID);
 MODULE_INFO(xcr0_vm_validated, XCR0_PROFILE_VALIDATED_TEXT);
 MODULE_DESCRIPTION("Experimental exact-XCR0 policy, UMIP limit fixup and CPUID faulting emulation for a verified stock kernel");

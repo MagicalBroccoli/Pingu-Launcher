@@ -1,6 +1,6 @@
 # pingu-policy Module
 
-Version 0.5.0; module `pingu_policy`, DKMS package `pingu-policy`.
+Version 0.5.1; module `pingu_policy`, DKMS package `pingu-policy`.
 
 See the installation guide in `../docs/cli.md` and the kernel design and
 recovery notes in `../docs/kernel-module.md`. Those paths refer to the source

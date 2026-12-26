@@ -651,7 +651,8 @@ static int module_probe_tests(void)
 
 		if (getenv("AVX2_MODULE_INSTALL_STRESS"))
 			puts("MODULE_INSTALL_NMI_READY");
-		result = syscall(SYS_finit_module, descriptor, "", 0);
+		/* Without it, a CPU with XCR0 7 gets no entry hooks to test. */
+		result = syscall(SYS_finit_module, descriptor, "force_xcr0_hooks=1", 0);
 		if (result)
 			perror("finit_module");
 		check("load VM entry hook", result == 0);

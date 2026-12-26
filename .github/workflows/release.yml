@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Builds and tests the modules without releasing.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check the tag against the launcher version
+        if: github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' launcher/Cargo.toml | head -n 1)
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
@@ -49,23 +52,30 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config clang lld podman python3 zstd curl
 
+      # The SteamOS modules are tested in a VM, which needs KVM.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
 
       # Valve builds its kernels on Arch Linux (a new GCC, pahole and objtool libraries that
-      # Ubuntu lacks), so the module is built in an Arch container. The VM gate needs a host
-      # with AVX-512, which hosted runners do not always have, so `cz bump` runs it (.cz.toml).
-      - name: Build the SteamOS module
+      # Ubuntu lacks), so the module is built and tested in an Arch container with KVM.
+      - name: Build and test the SteamOS module
         env:
           REPO: ${{ matrix.repo }}
           SERIES: ${{ matrix.series }}
           VERSION: ${{ matrix.version }}
         run: |
           make bootstrap pingu-policy/validation/manifest.json
-          podman run --rm -e REPO -e SERIES -e VERSION -v "$PWD:/src" -w /src docker.io/archlinux/archlinux:base-devel \
-            sh -ec 'pacman -Syu --noconfirm --needed python pahole libelf bc zstd >/dev/null
-                    python3 tools/steamos-prebuilt.py --skip-vm --jobs "$(nproc)" --repo "$REPO" --series "$SERIES" --version "$VERSION"'
+          podman run --rm --device /dev/kvm -e REPO -e SERIES -e VERSION -v "$PWD:/src" -w /src docker.io/archlinux/archlinux:base-devel \
+            sh -ec 'pacman -Syu --noconfirm --needed python pahole libelf bc zstd qemu-system-x86 >/dev/null
+                    python3 tools/steamos-prebuilt.py --jobs "$(nproc)" --repo "$REPO" --series "$SERIES" --version "$VERSION"'
 
       - name: Keep the module build logs
         if: failure()
@@ -83,6 +93,7 @@ jobs:
 
   release:
     needs: [plan, steamos-module]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
