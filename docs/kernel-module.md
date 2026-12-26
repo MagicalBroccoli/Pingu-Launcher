@@ -146,42 +146,15 @@ touches.
 
 SteamOS (Steam Deck, Steam Machine) has a read-only root, no DKMS and no compiler, and
 an update replaces `/usr`, the kernel and everything in `/etc` except a keep list. The
-module is therefore built ahead of time against the exact kernel packages Valve ships
-(`linux-neptune-*` and their headers, which carry the symbol-bearing `vmlinux`,
-`System.map` and boot image) and embedded into the release launcher, which installs
-them.
+module is therefore built ahead of time against the exact kernel packages Valve ships by
+[Pingu-Launcher-SteamOS](https://github.com/MagicalBroccoli/Pingu-Launcher-SteamOS), which
+builds every kernel again from the sources of the latest launcher release, tests it in a VM
+and publishes it, signed, under its kernel build ID in the release `interface-<N>`.
+`N` is `pingu-policy/interface`: raise it when a module and an older launcher no longer fit.
 
-`make steamos-modules` (`tools/steamos-prebuilt.py`) downloads the current packages of
-each series from Valve's mirror, checks them against the SHA-256 in the repository
-database, builds `pingu_policy` with the kernel's compiler,
-strips debug information, and runs the normal VM gate on the stripped module against
-the real SteamOS boot image. Each release gets `build/steamos/releases/<release>/`
-with the module, the validation receipt and checksums. `make launcher-dist` runs
-it first and embeds the result (the launcher build reads the directory named by
-`PINGU_STEAMOS_DIR`; a plain `make launcher` embeds none). The release workflow builds and
-tests each kernel in its own job, and `cz bump` runs `make steamos-modules` on the
-maintainer's machine first. The VM test needs no AVX-512: it loads the module with
-`force_xcr0_hooks=1`, so the kernel patches also run on a CPU whose `XCR0` is 7. The checks
-of AVX-512 state only run on a CPU that has it. The embedded set is
-about 150 KB per kernel build. `STEAMOS_ARGS="--series 618 --repo jupiter-3.10"` selects
-series and channel (`jupiter-3.9` is stable, `jupiter-3.10` beta, `jupiter-main` the development channel; all three are built by default). The script needs only Python's standard library, `tar` with zstd
-support, `make` and the kernel's compiler, plus QEMU/KVM for the VM gate.
-
-A channel's database lists only its newest kernel, while installs that have not updated still
-run an older one. Every build is therefore recorded in `tools/steamos-kernels.json` and built
-again for later releases, from the package that the mirror still holds, checked against the
-recorded SHA-256. Commit the file when a build adds to it; delete an entry to drop a kernel.
-
-The workflow `.github/workflows/steamos-kernels.yml` runs every day, asks Valve's mirror which
-kernels were built since the last release (`tools/steamos-new-kernels.py`) and opens a pull
-request with one empty commit, `feat(steamos): add support for SteamOS kernel <version>`, for
-each that has no such commit, pull request or branch yet. The commit changes nothing: it puts
-the kernel in the changelog of the next release, whose modules are built for every current
-and recorded kernel build anyway. Merge it with rebase or a merge commit, not a squash, and close it to skip a
-kernel. A series that Valve ships but `DEFAULT_SERIES` of `steamos-prebuilt.py` lacks is shown as
-a warning of the run, because no module is built for it until it is added there. The repository
-setting "Allow GitHub Actions to create and approve pull requests" must be on, and a personal
-access token in the secret `PR_TOKEN` makes the CI workflow run on those pull requests.
+The VM test needs no AVX-512: it loads the module with `force_xcr0_hooks=1`, so the kernel
+patches also run on a CPU whose `XCR0` is 7. The checks of AVX-512 state only run on a CPU
+that has it.
 
 Version 0.3.0 (0.4.0 only removed the load parameters) passed the VM gate on the current `jupiter-main` kernels
 (2026-11-19, QEMU/KVM on an AMD host with the guest presenting an Intel CPU model):
@@ -190,30 +163,26 @@ IBT and FRED compiled in except IBT only on 6.8, lockdown not forced). The modul
 version 0.5.0 merges the former `cpuid_fault_emulation` and has not been through this
 suite on those kernels yet.
 
-On the device the launcher offers an **Install prebuilt module** button when it carries
-a module for the running kernel build (a Deck needs a password set with `passwd` first,
-because the button asks for it through polkit). `sudo pingu-launcher module install`
-does the same from a terminal. It checks the checksums, replaces the modules below
-`/var/lib/pingu-runtime/modules/` with the launcher's set, writes `pingu-modules-load`
-there, installs and enables `pingu-modules.service`, restarts it and runs the self test.
-SteamOS copies `/var` to the other slot on every update and keeps
+On the device the launcher offers a **Download module** button (a Deck needs a password set
+with `passwd` first, because the button asks for it through polkit).
+`sudo pingu-launcher module install` does the same from a terminal. It downloads the module
+of the running kernel build, checks its signature and checksum, stores it below
+`/var/lib/pingu-runtime/modules/<kernel build ID>/`, writes `pingu-modules-load` and a copy of
+the launcher there, installs and enables `pingu-modules.service`, restarts it and runs the
+self test. SteamOS copies `/var` to the other slot on every update and keeps
 `/etc/systemd/system/*.service` and `*.wants`, so the install survives updates and a
-rollback to the previous slot. At boot the service loads the modules in the directory
-named by `uname -r` with `insmod`, so no `depmod` index is needed, and the kernel's
-vermagic and the module's build identity check refuse a module for any other kernel.
-`pingu_policy` loads on every machine, because UMIP and the CPUID faulting emulation
-may need it where the XCR0 restriction does not (a Steam Deck has no AVX-512). The
+rollback to the previous slot. At boot the service loads the module of the running kernel
+build with `insmod`, so no `depmod` index is needed, and the kernel's vermagic and the
+module's build identity check refuse a module for any other kernel. After an update with a
+new kernel the loader starts `pingu-launcher module rebuild`, which downloads the module
+(see below). `pingu_policy` loads on every machine, because UMIP and the CPUID faulting
+emulation may need it where the XCR0 restriction does not (a Steam Deck has no AVX-512). The
 features that a CPU does not need stay off: `cat /sys/module/pingu_policy/parameters/*`
 shows what is active. A `enable-cpuid-fault` file of the former setup is removed by the
 installation.
 
-A SteamOS update that changes the kernel release leaves the loader without modules
-(`journalctl -u pingu-modules.service` says so, and `pingu-launcher --check` reports that
-the launcher has no module for the build ID) until a launcher release that includes that
-kernel is installed and its button is used. Build new releases before Valve's kernels
-reach users, and keep old builds in the set for rollbacks. Not tested on a device: the
-unit and the installation, Secure Boot or lockdown (they would reject the unsigned
-module), and the Steam Machine itself.
+Not tested on a device: the unit and the installation, Secure Boot or lockdown (they would
+reject the unsigned module), and the Steam Machine itself.
 
 ## Ostree images (Bazzite, Silverblue)
 
@@ -227,7 +196,8 @@ runs the same `dkms-validated-build` target as the DKMS package against
 it with its version in `modules/<kernel build ID>/`. The loader of the SteamOS section
 loads it with `insmod`. When the directory for the running kernel is missing at boot and
 the launcher copy exists, the loader starts `pingu-launcher module rebuild` in the
-transient unit `pingu-modules-rebuild`, which then restarts the loader. The layered
+transient unit `pingu-modules-rebuild`, which then restarts the loader. On SteamOS that
+downloads the published module instead of building it. The layered
 packages are part of each new deployment, so the headers of the new kernel are there at
 that boot.
 

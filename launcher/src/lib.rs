@@ -14,6 +14,7 @@ pub mod mode;
 pub mod runtime;
 pub mod selfupdate;
 pub mod shlex;
+pub mod steamos;
 pub mod sys;
 pub mod tools;
 pub mod ui;

@@ -3179,6 +3179,7 @@ version = "0.5.1"
 dependencies = [
  "flate2",
  "libc",
+ "ring",
  "serde_json",
  "sha2",
  "slint",

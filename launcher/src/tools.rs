@@ -58,7 +58,7 @@ fn self_update(sys: &Sys, home: &Home) -> Result<(), String> {
         }
     } else if install::launcher_copy_stale(sys) {
         println!(
-            "The boot service of this ostree image runs its own copy of the launcher. Refresh it with `sudo {} module refresh-launcher`.",
+            "The boot service runs its own copy of the launcher. Refresh it with `sudo {} module refresh-launcher`.",
             shell_quote(&sys.exe)
         );
     }

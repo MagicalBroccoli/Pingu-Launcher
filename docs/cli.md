@@ -130,11 +130,13 @@ It removes the options file, an older DKMS version and the deprecated
 tests the module through DKMS, loads it, runs the self test and enables loading on
 future boots. An older loaded version keeps running until you reboot.
 
-On SteamOS there is no DKMS. The release binary carries modules that were built and
-VM-tested against Valve's kernels, and the button reads **Install prebuilt module**
+On SteamOS there is no DKMS. The button reads **Download module**
 (`sudo pingu-launcher module install` does the same, and a Deck needs a password set
-with `passwd` first). It installs them with a loader service that survives system
-updates. A kernel that is newer than the launcher needs a newer launcher release.
+with `passwd` first). It downloads the module that
+[Pingu-Launcher-SteamOS](https://github.com/MagicalBroccoli/Pingu-Launcher-SteamOS) built and
+VM-tested for the running kernel build, checks its signature and installs it with a loader
+service that survives system updates and downloads the module of a new kernel. New SteamOS
+kernels are built within hours.
 
 On ostree images such as Bazzite or Silverblue `/usr` is read-only, so DKMS cannot install
 the module either. The button reads **Build and install module** instead and the same

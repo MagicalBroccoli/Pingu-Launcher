@@ -83,7 +83,7 @@ fn machine(root: &Path) -> (Sys, Home) {
         cpuid_faulting: || true,
         native_xcr0: || Some(0x2e7),
         arm_check: |_, _| Ok(()),
-        steamos_modules: &[],
+        module_key: &[],
         github_url: String::new(),
     };
     (sys, Home { root: home })

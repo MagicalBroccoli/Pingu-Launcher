@@ -18,8 +18,8 @@ pub struct Sys {
     pub cpuid_faulting: fn() -> bool,
     pub native_xcr0: fn() -> Option<u64>,
     pub arm_check: ArmCheck,
-    /// The prebuilt SteamOS modules, as `<kernel build ID>/<file>` assets.
-    pub steamos_modules: &'static [crate::assets::Asset],
+    /// The key that signs the downloaded SteamOS modules.
+    pub module_key: &'static [u8],
     /// Where the releases of the launcher are served; tests use a local server.
     pub github_url: String,
 }
@@ -38,7 +38,7 @@ impl Sys {
             cpuid_faulting: native_cpuid_faulting,
             native_xcr0,
             arm_check: run_arm_check,
-            steamos_modules: crate::assets::STEAMOS_MODULES,
+            module_key: &crate::steamos::PUBLIC_KEY,
             github_url: "https://github.com".to_string(),
         }
     }
@@ -121,12 +121,6 @@ impl Sys {
             .read("/sys/kernel/security/lockdown")
             .is_some_and(|text| text.contains("[integrity]") || text.contains("[confidentiality]"));
         enforced || locked
-    }
-
-    /// The embedded asset of a prebuilt module for the running kernel build.
-    pub fn steamos_module(&self, file: &str) -> Option<&'static crate::assets::Asset> {
-        let path = format!("{}/{file}", self.kernel_build_id()?);
-        self.steamos_modules.iter().find(|asset| asset.path == path)
     }
 
     pub fn kernel_build_id(&self) -> Option<String> {

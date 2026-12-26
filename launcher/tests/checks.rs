@@ -3,7 +3,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use pingu_launcher::assets::{self, Asset};
+use pingu_launcher::assets;
 use pingu_launcher::checks::{self, Action, Bootloader, Check, Report, Status};
 use pingu_launcher::mode::{GameMode, Hiding};
 use pingu_launcher::runtime::{RuntimeMode, RuntimeState};
@@ -575,15 +575,20 @@ fn xcr0_module_states() {
 
 const BUILD_ID: &str = "0102030405060708090a0b0c0d0e0f1011121314";
 
-static PREBUILT: &[Asset] = &[Asset {
-    path: "0102030405060708090a0b0c0d0e0f1011121314/pingu_policy.ko",
-    mode: 0o644,
-    data: b"policy module",
-}];
+/// A module for the running kernel, stored as a download leaves it.
+fn downloaded(fixture: &Fixture, version: &str) {
+    let base = format!("var/lib/pingu-runtime/modules/{BUILD_ID}");
+    fixture.write(&format!("{base}/pingu_policy.ko"), "policy module");
+    fixture.write(
+        &format!("{base}/INTERFACE"),
+        pingu_launcher::steamos::interface(),
+    );
+    fixture.write(&format!("{base}/VERSION"), version);
+}
 
 /// A SteamOS machine whose kernel has the GNU build ID `BUILD_ID`.
 fn steamos(name: &str) -> Fixture {
-    let mut fixture = Fixture::healthy(name);
+    let fixture = Fixture::healthy(name);
     fixture.remove("sys/module/pingu_policy");
     fixture.write("etc/os-release", "NAME=\"SteamOS\"\nID=steamos\n");
     // An unrelated note first, then the GNU build ID 01..14.
@@ -602,33 +607,12 @@ fn steamos(name: &str) -> Fixture {
     std::fs::create_dir_all(notes_path.parent().unwrap()).unwrap();
     std::fs::write(notes_path, notes).unwrap();
     assert_eq!(fixture.sys.kernel_build_id().as_deref(), Some(BUILD_ID));
-    fixture.sys.steamos_modules = &[];
     fixture
 }
 
 #[test]
-fn steamos_without_a_prebuilt_module_for_the_kernel_names_the_build() {
-    let fixture = steamos("steamos-unknown");
-    let missing = assert_problem(&fixture.report(), "pingu-policy");
-    assert!(
-        missing
-            .detail
-            .contains("no prebuilt pingu_policy module for SteamOS kernel 7.3.3-test")
-    );
-    assert!(missing.detail.contains(BUILD_ID), "{}", missing.detail);
-    assert!(
-        missing.fix.contains("make steamos-modules"),
-        "{}",
-        missing.fix
-    );
-    assert!(!missing.fix.contains("dkms"), "{}", missing.fix);
-    assert_eq!(missing.action, None);
-}
-
-#[test]
-fn steamos_offers_to_install_the_embedded_modules() {
-    let mut fixture = steamos("steamos-install");
-    fixture.sys.steamos_modules = PREBUILT;
+fn steamos_offers_to_download_the_module_of_the_kernel() {
+    let fixture = steamos("steamos-install");
     // Without pkexec only the command is shown.
     let manual = assert_problem(&fixture.report(), "pingu-policy");
     assert_eq!(manual.action, None);
@@ -637,12 +621,12 @@ fn steamos_offers_to_install_the_embedded_modules() {
     fixture.executable("bin/pkexec");
     let missing = assert_problem(&fixture.report(), "pingu-policy");
     assert!(
-        missing.detail.contains("is not installed"),
+        missing.detail.contains("is not installed") && missing.detail.contains(BUILD_ID),
         "{}",
         missing.detail
     );
     assert_eq!(missing.action, Some(Action::InstallPolicyModule));
-    assert_eq!(missing.action_label, "Install prebuilt module");
+    assert_eq!(missing.action_label, "Download module");
 
     // A module for the same release string but another build does not count.
     fixture.write(
@@ -655,10 +639,7 @@ fn steamos_offers_to_install_the_embedded_modules() {
             .contains("is not installed")
     );
 
-    fixture.write(
-        &format!("var/lib/pingu-runtime/modules/{BUILD_ID}/pingu_policy.ko"),
-        "policy module",
-    );
+    downloaded(&fixture, "0.0.1");
     let installed = assert_problem(&fixture.report(), "pingu-policy");
     assert!(
         installed
@@ -671,7 +652,6 @@ fn steamos_offers_to_install_the_embedded_modules() {
 #[test]
 fn steamos_offers_the_one_module_for_cpuid_faulting_too() {
     let mut fixture = steamos("steamos-cpuid");
-    fixture.sys.steamos_modules = PREBUILT;
     fixture.sys.cpuid_faulting = no_faulting;
     fixture.executable("bin/pkexec");
     let report = fixture.report();
@@ -682,7 +662,7 @@ fn steamos_offers_the_one_module_for_cpuid_faulting_too() {
     );
     let card = assert_problem(&report, "pingu-policy");
     assert_eq!(card.action, Some(Action::InstallPolicyModule));
-    assert_eq!(card.action_label, "Install prebuilt module");
+    assert_eq!(card.action_label, "Download module");
     assert!(card.warning.contains("Save your work first"));
 }
 
@@ -965,21 +945,17 @@ fn the_module_card_warns_before_starting_the_hypervisor() {
 }
 
 #[test]
-fn steamos_updates_by_installing_the_embedded_modules() {
-    let mut fixture = steamos("steamos-update");
-    fixture.sys.steamos_modules = PREBUILT;
+fn steamos_updates_an_older_module_by_downloading() {
+    let fixture = steamos("steamos-update");
     fixture.executable("bin/pkexec");
     fixture.write("sys/module/pingu_policy/version", "0.3.0\n");
     fixture.write("sys/module/pingu_policy/parameters/ready", "Y\n");
     let check = assert_problem(&fixture.report(), "pingu-policy");
     assert!(check.fix.contains("module install"), "{}", check.fix);
     assert!(!check.fix.contains("dkms"), "{}", check.fix);
-    assert_eq!(check.action_label, "Install prebuilt module");
+    assert_eq!(check.action_label, "Download module");
 
-    fixture.write(
-        &format!("var/lib/pingu-runtime/modules/{BUILD_ID}/pingu_policy.ko"),
-        "policy module",
-    );
+    downloaded(&fixture, &pingu_launcher::assets::module_version());
     let pending = assert_problem(&fixture.report(), "pingu-policy");
     assert_eq!(pending.action, None);
     assert!(
@@ -987,6 +963,10 @@ fn steamos_updates_by_installing_the_embedded_modules() {
         "{}",
         pending.detail
     );
+
+    // The module repository may publish a newer module than the one this launcher was built with.
+    fixture.write("sys/module/pingu_policy/version", "999.0.0\n");
+    assert_eq!(find(&fixture.report(), "pingu-policy").status, Status::Ok);
 }
 
 fn avx512_host(fixture: &Fixture) {

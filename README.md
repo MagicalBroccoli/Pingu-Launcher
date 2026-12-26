@@ -45,7 +45,7 @@ itself:
 
 - **Install DKMS module** builds, tests and loads the `pingu-policy` kernel module
   (it needs `dkms` and `pkexec` and asks for your password once). On SteamOS the button
-  reads **Install prebuilt module**. On ostree images such as Bazzite it reads **Build and
+  reads **Download module**. On ostree images such as Bazzite it reads **Build and
   install module**: it builds the module on the machine, which needs the kernel headers, `gcc`
   and `make` layered with `rpm-ostree` first ([docs/cli.md](docs/cli.md)). The same module handles UMIP and, on AMD CPUs that
   cannot fault CPUID, the CPUID faulting emulation.
@@ -266,8 +266,9 @@ make launcher-dist       # like a release: Debian 11 container (podman), SteamOS
 - `tools/`, `tests/`: static helper programs and the module's regression tests
   (`make test` runs everything).
 - `runtime/`: exact package locks for NVIDIA, AMD and Intel.
-- `dist/`: the container image for `make launcher-dist`, which also builds and embeds the
-  SteamOS modules (`make steamos-modules`, loader files in `steamos/`).
+- `dist/`: the container image for `make launcher-dist`. The SteamOS modules are built by
+  [Pingu-Launcher-SteamOS](https://github.com/MagicalBroccoli/Pingu-Launcher-SteamOS) (loader
+  files in `steamos/`).
 - `.work/` and `build/`: generated local state, ignored by Git.
 
 ## Contributing And Releases

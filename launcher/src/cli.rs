@@ -53,14 +53,14 @@ Tools:
   module export DIR    Write the pingu-policy DKMS sources to DIR
   module install       Install, test and load pingu-policy through DKMS (needs root); also
                        removes the deprecated cpuid_fault_emulation package. On SteamOS it
-                       installs the prebuilt module, on ostree images (Bazzite) it builds the
-                       module here and installs a boot service that rebuilds it after kernel
-                       updates
-  module rebuild       Build pingu-policy for the running kernel on an ostree image (needs
-                       root; the boot service runs it)
+                       downloads the module for the running kernel, on ostree images
+                       (Bazzite) it builds it here; both install a boot service that gets it
+                       again after kernel updates
+  module rebuild       Get pingu-policy for the running kernel on SteamOS or an ostree
+                       image (needs root; the boot service runs it)
   module refresh-launcher
-                       Copy this launcher to where the ostree boot service runs it (needs
-                       root; the window does it after an update)
+                       Copy this launcher to where the boot service runs it (needs root;
+                       the window does it after an update)
   module uninstall     Remove the installed modules and their loading at boot (needs root)
   selftest             Run the native module test (needs the loaded module)
   prepare PROTON_DIR   Print the companion Proton the wrapper would use

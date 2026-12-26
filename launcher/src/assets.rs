@@ -13,6 +13,9 @@ pub struct Asset {
 
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
+/// The interface between this launcher and the modules of the module repository.
+pub const MODULE_INTERFACE: &str = include_str!("../../pingu-policy/interface");
+
 /// The lock file shipped for `gpu`.
 pub fn lock(gpu: &str) -> Option<&'static [u8]> {
     LOCKS

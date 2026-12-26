@@ -1,15 +1,16 @@
-//! Installing the kernel modules: through DKMS, from the prebuilt SteamOS set, or built on the device on ostree images. The steps need root; the window runs them through pkexec.
+//! Installing the kernel modules: through DKMS, downloaded for SteamOS, or built on the device on ostree images. The steps need root; the window runs them through pkexec.
 
 use std::fs;
 use std::io::Write;
 use std::process::Command;
 use std::sync::Mutex;
-
-use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 use crate::assets;
 use crate::cmd;
+use crate::github::Failure;
 use crate::home::Home;
+use crate::steamos;
 use crate::sys::{CpuInfo, Sys};
 use crate::tools;
 
@@ -120,10 +121,11 @@ pub enum Step {
     Modprobe,
     Selftest,
     Autoload,
-    SteamosFiles,
+    /// Downloads the published module of the running kernel (SteamOS).
+    Download,
     /// Builds, tests and stores the module for the running kernel (ostree).
     LocalBuild,
-    /// The boot loader service and a copy of this launcher that rebuilds after kernel updates (ostree).
+    /// The boot loader service and a copy of this launcher that gets the module after kernel updates.
     LoaderFiles,
     /// Lets kvm claim SVM only while a virtual machine runs, so the CPUID faulting emulation can use it in between.
     KvmLazy,
@@ -148,12 +150,12 @@ impl Step {
             Self::Modprobe => format!("Loading {}", module.name()),
             Self::Selftest => "Running the native self test".to_string(),
             Self::Autoload => format!("Loading {} on every boot", module.name()),
-            Self::SteamosFiles => "Installing the prebuilt modules and their loader".to_string(),
+            Self::Download => format!("Downloading {package} for this kernel"),
             Self::LocalBuild => format!(
                 "Building and testing {package} {version} for this kernel (the VM test takes a minute or two)"
             ),
             Self::LoaderFiles => {
-                "Installing the boot loader, which rebuilds the module after kernel updates"
+                "Installing the boot loader, which gets the module again after kernel updates"
                     .to_string()
             }
             Self::KvmLazy => {
@@ -282,19 +284,17 @@ pub fn built_without_vm_test(sys: &Sys, version: &str) -> bool {
         .is_some_and(|text| text.contains(UNVALIDATED_MARKER))
 }
 
-/// Whether this launcher carries the prebuilt module for the running SteamOS kernel build.
-pub fn prebuilt_available(sys: &Sys, module: Module) -> bool {
-    sys.steamos_module(&format!("{}.ko", module.name()))
-        .is_some()
-}
-
-/// Where the prebuilt module of the running kernel build is installed.
-pub fn steamos_installed_path(sys: &Sys, module: Module) -> Option<String> {
-    Some(format!(
-        "{STEAMOS_BASE}/modules/{}/{}.ko",
-        sys.kernel_build_id()?,
-        module.name()
-    ))
+/// The version of the downloaded module for the running kernel, when it fits this launcher's interface.
+pub fn downloaded_version(sys: &Sys, module: Module) -> Option<String> {
+    let directory = local_module_dir(sys)?;
+    let interface = sys.read(&format!("{directory}/INTERFACE"))?;
+    if interface.trim() != steamos::interface()
+        || !sys.exists(&format!("{directory}/{}.ko", module.name()))
+    {
+        return None;
+    }
+    sys.read(&format!("{directory}/VERSION"))
+        .map(|text| text.trim().to_string())
 }
 
 /// The build log of the module of the running kernel on an ostree image.
@@ -329,42 +329,8 @@ pub fn installed_for_running_kernel(sys: &Sys, module: Module) -> bool {
     if !sys.is_steamos() {
         return built_for_running_kernel(sys, module);
     }
-    let file = format!("{}.ko", module.name());
-    let (Some(asset), Some(path)) = (
-        sys.steamos_module(&file),
-        steamos_installed_path(sys, module),
-    ) else {
-        return false;
-    };
-    sys.read_bytes(&path)
-        .is_some_and(|bytes| bytes == asset.data)
-}
-
-/// The one line per file in a build's `SHA256SUMS`, checked against what is embedded.
-fn verify_embedded_build(sys: &Sys, build: &str) -> Result<(), String> {
-    let sums = sys
-        .steamos_modules
-        .iter()
-        .find(|asset| asset.path == format!("{build}/SHA256SUMS"))
-        .ok_or_else(|| format!("build {build} has no SHA256SUMS"))?;
-    for line in String::from_utf8_lossy(sums.data).lines() {
-        let Some((hash, name)) = line.split_once("  ") else {
-            continue;
-        };
-        let asset = sys
-            .steamos_modules
-            .iter()
-            .find(|asset| asset.path == format!("{build}/{name}"))
-            .ok_or_else(|| format!("build {build} lacks {name}"))?;
-        let actual: String = Sha256::digest(asset.data)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if actual != hash {
-            return Err(format!("{build}/{name} does not match its checksum"));
-        }
-    }
-    Ok(())
+    downloaded_version(sys, module)
+        .is_some_and(|version| steamos::version_at_least(&version, &module.version()))
 }
 
 /// Whether DKMS has built `module` of this version for the running kernel.
@@ -460,13 +426,16 @@ pub fn plan(sys: &Sys, module: Module) -> Vec<Step> {
     steps
 }
 
-/// SteamOS has no DKMS: the prebuilt modules and the loader are written and the service started.
+/// SteamOS has no DKMS: the published module of the kernel is downloaded and the loader writes and starts the service.
 fn steamos_plan(sys: &Sys, module: Module) -> Vec<Step> {
     let mut steps = Vec::new();
     if legacy_cpuid(sys).marker {
         steps.push(Step::RemoveFile(LEGACY_CPUID_MARKER));
     }
-    steps.push(Step::SteamosFiles);
+    if !installed_for_running_kernel(sys, module) {
+        steps.push(Step::Download);
+    }
+    steps.push(Step::LoaderFiles);
     steps.push(Step::Systemd(&["daemon-reload"]));
     steps.push(Step::Systemd(&["enable", STEAMOS_UNIT]));
     steps.push(Step::Systemd(&["restart", STEAMOS_UNIT]));
@@ -553,8 +522,8 @@ fn write_kvm_lazy(sys: &Sys) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the loader script and its unit; `with_launcher` also keeps a copy of this launcher that the script runs to rebuild the module after a kernel update.
-fn write_loader(sys: &Sys, with_launcher: bool) -> Result<(), String> {
+/// Writes the loader script, its unit and a copy of this launcher that the script runs after a kernel update.
+fn write_loader(sys: &Sys) -> Result<(), String> {
     for asset in assets::STEAMOS_LOADER {
         let destination = if asset.path == STEAMOS_UNIT {
             sys.path(&format!("/etc/systemd/system/{STEAMOS_UNIT}"))
@@ -564,9 +533,7 @@ fn write_loader(sys: &Sys, with_launcher: bool) -> Result<(), String> {
         assets::install(&destination, asset.data, asset.mode)
             .map_err(|error| format!("{}: {error}", destination.display()))?;
     }
-    if with_launcher {
-        write_launcher_copy(sys)?;
-    }
+    write_launcher_copy(sys)?;
     relabel(sys);
     Ok(())
 }
@@ -582,9 +549,9 @@ fn write_launcher_copy(sys: &Sys) -> Result<bool, String> {
         .map_err(|error| format!("{}: {error}", destination.display()))
 }
 
-/// The root owned copy of this launcher that the boot service of an ostree image runs, once `module install` made it.
+/// The root owned copy of this launcher that the boot service runs, once `module install` made it.
 pub fn launcher_copy(sys: &Sys) -> Option<std::path::PathBuf> {
-    Some(launcher_copy_path(sys)).filter(|path| sys.is_ostree() && path.is_file())
+    Some(launcher_copy_path(sys)).filter(|path| uses_loader(sys) && path.is_file())
 }
 
 /// Whether the copy differs from this launcher, as after an update that ran without root.
@@ -595,7 +562,7 @@ pub fn launcher_copy_stale(sys: &Sys) -> bool {
     matches!((fs::read(copy), fs::read(&sys.exe)), (Ok(copy), Ok(exe)) if copy != exe)
 }
 
-/// Makes the copy equal to this launcher, which the boot service runs to rebuild the module after a kernel update; the caller must be root. False when there is no copy or it was current.
+/// Makes the copy equal to this launcher, which the boot service runs after a kernel update; the caller must be root. False when there is no copy or it was current.
 pub fn refresh_launcher_copy(sys: &Sys) -> Result<bool, String> {
     if launcher_copy(sys).is_none() || !write_launcher_copy(sys)? {
         return Ok(false);
@@ -732,15 +699,21 @@ fn local_prerequisites(sys: &Sys) -> Option<String> {
     None
 }
 
-/// Builds the module for the running kernel without touching the service; the loader runs this after a kernel update. Must run as root.
+/// Builds the module for the running kernel (ostree) or downloads it (SteamOS) without touching the service; the loader runs this after a kernel update. Must run as root.
 pub fn rebuild(sys: &Sys, module: Module) -> Result<(), String> {
     // SAFETY: geteuid has no arguments and cannot fail.
     if unsafe { libc::geteuid() } != 0 {
         return Err("Rebuilding a module needs root.".into());
     }
+    if sys.is_steamos() {
+        println!("==> {}", Step::Download.describe(module));
+        // The network may still be coming up right after boot.
+        return download_module(sys, module, 20);
+    }
     if !sys.is_ostree() {
         return Err(
-            "module rebuild is for ostree images; other systems rebuild through DKMS.".into(),
+            "module rebuild is for SteamOS and ostree images; other systems rebuild through DKMS."
+                .into(),
         );
     }
     if let Some(problem) = local_prerequisites(sys) {
@@ -750,29 +723,40 @@ pub fn rebuild(sys: &Sys, module: Module) -> Result<(), String> {
     local_build(sys, module)
 }
 
-fn write_steamos_files(sys: &Sys) -> Result<(), String> {
-    let mut builds: Vec<&str> = sys
-        .steamos_modules
-        .iter()
-        .filter_map(|asset| asset.path.split_once('/').map(|(build, _)| build))
-        .collect();
-    builds.dedup();
-    for build in &builds {
-        verify_embedded_build(sys, build)?;
-    }
-    // Only the builds of this launcher stay, like the bundle installer did.
-    let modules = sys.path(&format!("{STEAMOS_BASE}/modules"));
-    match fs::remove_dir_all(&modules) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("{}: {error}", modules.display())),
-    }
-    for asset in sys.steamos_modules {
-        let destination = modules.join(asset.path);
-        assets::install(&destination, asset.data, 0o644)
+/// Downloads the published module of the running kernel and stores it where the loader looks.
+pub fn download_module(sys: &Sys, module: Module, mut attempts: u32) -> Result<(), String> {
+    let build_id = sys
+        .kernel_build_id()
+        .ok_or("Cannot read the kernel build ID from /sys/kernel/notes.")?;
+    let download = loop {
+        match steamos::download(sys, &build_id) {
+            Err(Failure::Network(error)) if attempts > 1 => {
+                attempts -= 1;
+                println!("{error}\nTrying again in 15 seconds.");
+                std::thread::sleep(Duration::from_secs(15));
+            }
+            result => break result.map_err(|failure| failure.to_string())?,
+        }
+    };
+    let directory = sys.path(&format!("{STEAMOS_BASE}/modules/{build_id}"));
+    // VERSION is written last, so a half stored download never counts as installed.
+    for (name, data) in [
+        (format!("{}.ko", module.name()), download.module),
+        (
+            "INTERFACE".into(),
+            format!("{}\n", steamos::interface()).into_bytes(),
+        ),
+        (
+            "VERSION".into(),
+            format!("{}\n", download.version).into_bytes(),
+        ),
+    ] {
+        let destination = directory.join(name);
+        assets::install(&destination, &data, 0o644)
             .map_err(|error| format!("{}: {error}", destination.display()))?;
     }
-    write_loader(sys, false)
+    println!("Got {} {}.", module.name(), download.version);
+    Ok(())
 }
 
 fn external(command: &mut Command, what: &str) -> Result<(), String> {
@@ -826,9 +810,9 @@ fn execute(sys: &Sys, home: &Home, module: Module, step: &Step) -> Result<(), St
                 )
             }),
         Step::Selftest => tools::selftest(sys, home),
-        Step::SteamosFiles => write_steamos_files(sys),
+        Step::Download => download_module(sys, module, 1),
         Step::LocalBuild => local_build(sys, module),
-        Step::LoaderFiles => write_loader(sys, true),
+        Step::LoaderFiles => write_loader(sys),
         Step::KvmLazy => write_kvm_lazy(sys),
         Step::Systemd(arguments) => external(
             Command::new("systemctl").args(*arguments),
@@ -856,14 +840,6 @@ pub fn run(sys: &Sys, home: &Home, module: Module) -> Result<(), String> {
             "Installing a module needs root. Run `sudo {} module {}` or use the button in the window.",
             sys.exe.display(),
             module.subcommand()
-        ));
-    }
-    if sys.is_steamos() && !prebuilt_available(sys, module) {
-        return Err(format!(
-            "This launcher has no prebuilt {} for SteamOS kernel {} (build ID {}).",
-            module.name(),
-            sys.kernel_release(),
-            sys.kernel_build_id().unwrap_or_default()
         ));
     }
     if let Some(problem) = sys.is_ostree().then(|| local_prerequisites(sys)).flatten() {
@@ -1085,7 +1061,7 @@ mod tests {
             cpuid_faulting: || true,
             native_xcr0: || Some(0x2e7),
             arm_check: |_, _| Ok(()),
-            steamos_modules: &[],
+            module_key: &[],
             github_url: String::new(),
         }
     }
@@ -1279,102 +1255,9 @@ mod tests {
         );
     }
 
-    /// Embedded builds as a release would carry them, with a correct or a broken checksum list.
-    fn builds(good: bool) -> &'static [assets::Asset] {
-        let asset = |path: &str, data: &'static [u8]| assets::Asset {
-            path: Box::leak(path.to_string().into_boxed_str()),
-            mode: 0o644,
-            data,
-        };
-        let digest = |data: &[u8]| {
-            Sha256::digest(data)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        };
-        let sums = format!(
-            "{}  pingu_policy.ko\n{}  other.ko\n",
-            digest(b"policy"),
-            if good { digest(b"other") } else { digest(b"x") }
-        );
-        Box::leak(
-            vec![
-                asset("aa/pingu_policy.ko", b"policy"),
-                asset("aa/other.ko", b"other"),
-                asset(
-                    "aa/SHA256SUMS",
-                    Box::leak(sums.into_bytes().into_boxed_slice()),
-                ),
-            ]
-            .into_boxed_slice(),
-        )
-    }
-
     fn steamos(name: &str) -> Sys {
         let mut sys = machine(name);
         write(&sys, "etc/os-release", "ID=steamos\n");
-        sys.steamos_modules = builds(true);
-        sys
-    }
-
-    #[test]
-    fn steamos_installs_files_and_restarts_the_loader() {
-        let sys = steamos("install-steamos-plan");
-        let reload = Step::Systemd(&["daemon-reload"]);
-        let enable = Step::Systemd(&["enable", STEAMOS_UNIT]);
-        let restart = Step::Systemd(&["restart", STEAMOS_UNIT]);
-        assert_eq!(
-            plan(&sys, Module::Policy),
-            [Step::SteamosFiles, reload, enable, restart, Step::Selftest]
-        );
-        // The opt-in file of the deprecated cpuid module goes away with the new loader.
-        write(&sys, "var/lib/pingu-runtime/enable-cpuid-fault", "");
-        assert_eq!(
-            plan(&sys, Module::Policy)[..2],
-            [Step::RemoveFile(LEGACY_CPUID_MARKER), Step::SteamosFiles]
-        );
-    }
-
-    #[test]
-    fn steamos_files_replace_the_old_builds_and_install_the_loader() {
-        let sys = steamos("install-steamos-files");
-        write(
-            &sys,
-            "var/lib/pingu-runtime/modules/stale/pingu_policy.ko",
-            "old",
-        );
-        write_steamos_files(&sys).unwrap();
-        let base = sys.root.join("var/lib/pingu-runtime");
-        assert_eq!(
-            fs::read(base.join("modules/aa/pingu_policy.ko")).unwrap(),
-            b"policy"
-        );
-        assert!(!base.join("modules/stale").exists());
-        let mode = |path: &std::path::Path| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::metadata(path).unwrap().permissions().mode() & 0o777
-        };
-        assert_eq!(mode(&base.join("pingu-modules-load")), 0o755);
-        assert_eq!(
-            mode(&sys.root.join("etc/systemd/system/pingu-modules.service")),
-            0o644
-        );
-    }
-
-    #[test]
-    fn a_build_that_does_not_match_its_checksums_is_refused() {
-        let mut sys = steamos("install-steamos-broken");
-        sys.steamos_modules = builds(false);
-        let error = write_steamos_files(&sys).unwrap_err();
-        assert!(error.contains("does not match its checksum"), "{error}");
-        assert!(!sys.root.join("var/lib/pingu-runtime/modules/aa").exists());
-    }
-
-    #[test]
-    fn installed_files_count_only_when_they_equal_the_embedded_ones() {
-        let mut sys = steamos("install-steamos-current");
-        write(&sys, "sys/kernel/notes", "");
-        // The build ID decides, so give the machine the ID the assets are named by.
         let mut notes = Vec::new();
         for word in [4u32, 1, 3] {
             notes.extend(word.to_ne_bytes());
@@ -1382,22 +1265,61 @@ mod tests {
         notes.extend(b"GNU\0");
         notes.push(0xaa);
         notes.extend([0u8; 3]);
+        fs::create_dir_all(sys.root.join("sys/kernel")).unwrap();
         fs::write(sys.root.join("sys/kernel/notes"), notes).unwrap();
-        sys.steamos_modules = builds(true);
-        assert!(!installed_for_running_kernel(&sys, Module::Policy));
+        write(&sys, "opt/pingu-launcher", "launcher bytes");
+        sys.exe = sys.root.join("opt/pingu-launcher");
+        sys
+    }
+
+    #[test]
+    fn steamos_downloads_the_module_and_restarts_the_loader() {
+        let sys = steamos("install-steamos-plan");
+        let reload = Step::Systemd(&["daemon-reload"]);
+        let enable = Step::Systemd(&["enable", STEAMOS_UNIT]);
+        let restart = Step::Systemd(&["restart", STEAMOS_UNIT]);
+        assert_eq!(
+            plan(&sys, Module::Policy),
+            [
+                Step::Download,
+                Step::LoaderFiles,
+                reload,
+                enable,
+                restart,
+                Step::Selftest
+            ]
+        );
+        // The opt-in file of the deprecated cpuid module goes away with the new loader.
+        write(&sys, "var/lib/pingu-runtime/enable-cpuid-fault", "");
+        assert_eq!(
+            plan(&sys, Module::Policy)[..2],
+            [Step::RemoveFile(LEGACY_CPUID_MARKER), Step::Download]
+        );
+    }
+
+    #[test]
+    fn a_downloaded_module_counts_for_its_interface_and_a_version_that_is_not_older() {
+        let sys = steamos("install-steamos-current");
+        let base = "var/lib/pingu-runtime/modules/aa";
+        write(&sys, &format!("{base}/pingu_policy.ko"), "module");
+        // What launchers that embedded the modules left behind.
+        assert_eq!(downloaded_version(&sys, Module::Policy), None);
+        write(&sys, &format!("{base}/VERSION"), "0.0.1\n");
+        write(&sys, &format!("{base}/INTERFACE"), "999\n");
+        assert_eq!(downloaded_version(&sys, Module::Policy), None);
         write(
             &sys,
-            "var/lib/pingu-runtime/modules/aa/pingu_policy.ko",
-            "different",
+            &format!("{base}/INTERFACE"),
+            &format!("{}\n", steamos::interface()),
+        );
+        assert_eq!(
+            downloaded_version(&sys, Module::Policy).as_deref(),
+            Some("0.0.1")
         );
         assert!(!installed_for_running_kernel(&sys, Module::Policy));
-        write(
-            &sys,
-            "var/lib/pingu-runtime/modules/aa/pingu_policy.ko",
-            "policy",
-        );
+        write(&sys, &format!("{base}/VERSION"), "999.0.0\n");
         assert!(installed_for_running_kernel(&sys, Module::Policy));
-        assert!(prebuilt_available(&sys, Module::Policy));
+        assert!(!plan(&sys, Module::Policy).contains(&Step::Download));
     }
 
     /// A Bazzite-like machine: ostree, kernel build ID `aa`, headers and the build tools in `bin`.
@@ -1496,7 +1418,7 @@ mod tests {
     }
 
     #[test]
-    fn only_ostree_images_have_a_launcher_copy() {
+    fn a_plain_distribution_has_no_launcher_copy() {
         let mut sys = machine("install-copy-plain");
         write(&sys, "opt/pingu-launcher", "new launcher");
         write(&sys, "var/lib/pingu-runtime/pingu-launcher", "old launcher");
@@ -1598,7 +1520,7 @@ mod tests {
         let exe = sys.root.join("opt/pingu-launcher");
         write(&sys, "opt/pingu-launcher", "launcher bytes");
         sys.exe = exe;
-        write_loader(&sys, true).unwrap();
+        write_loader(&sys).unwrap();
         let base = sys.root.join("var/lib/pingu-runtime");
         assert_eq!(
             fs::read(base.join("pingu-launcher")).unwrap(),
@@ -1613,15 +1535,10 @@ mod tests {
                 .join("etc/systemd/system/pingu-modules.service")
                 .exists()
         );
-        // SteamOS keeps no copy.
-        let other = steamos("install-steamos-no-copy");
-        write_loader(&other, false).unwrap();
-        assert!(
-            !other
-                .root
-                .join("var/lib/pingu-runtime/pingu-launcher")
-                .exists()
-        );
+        // SteamOS keeps one too, which downloads the module after an update.
+        let other = steamos("install-steamos-copy");
+        write_loader(&other).unwrap();
+        assert!(launcher_copy(&other).is_some());
     }
 
     #[test]

@@ -8,6 +8,7 @@ use crate::install::{self, Module};
 use crate::mode::{Detection, GameMode, Hiding};
 use crate::runtime::{self, RuntimeInfo, RuntimeMode};
 use crate::selfupdate::{self, UpdateChecks};
+use crate::steamos;
 use crate::sys::{CpuInfo, Sys, shell_quote};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,7 +586,7 @@ fn check_cpuid_faulting(sys: &Sys, cpu: &CpuInfo) -> Check {
 const SAVE_WORK: &str = "Save your work first: on this CPU the module runs the whole system as a guest of a thin hypervisor while a game uses CPUID faulting.";
 
 const DKMS_LABEL: &str = "Install DKMS module";
-const PREBUILT_LABEL: &str = "Install prebuilt module";
+const DOWNLOAD_LABEL: &str = "Download module";
 const LOCAL_LABEL: &str = "Build and install module";
 
 /// Adds the install button when the tools are there, or says what is missing.
@@ -594,10 +595,10 @@ fn offer(sys: &Sys, mut check: Check, action: Action) -> Check {
         return check;
     };
     if sys.is_steamos() {
-        // SteamOS has no DKMS; the launcher carries modules built for Valve's kernels.
-        if install::prebuilt_available(sys, module) && install::available(sys) {
+        // SteamOS has no DKMS; the module repository builds modules for Valve's kernels.
+        if install::available(sys) {
             check.action = Some(action);
-            check.action_label = PREBUILT_LABEL;
+            check.action_label = DOWNLOAD_LABEL;
         }
         return check;
     }
@@ -631,12 +632,8 @@ fn offer(sys: &Sys, mut check: Check, action: Action) -> Check {
     check
 }
 
-/// SteamOS has a read-only root and no DKMS: the launcher carries modules built for Valve's kernels and
-/// installs them under `/var/lib/pingu-runtime` (it survives updates), where `pingu-modules.service`
-/// loads the ones that match the running kernel build.
-const STEAMOS_MODULES: &str = "/var/lib/pingu-runtime";
-
-/// The problem and its fix for a module that is not loaded on SteamOS; None on other systems.
+/// The problem and its fix for a module that is not loaded on SteamOS; None on other systems. SteamOS has
+/// a read-only root and no DKMS: the module is downloaded and `pingu-modules.service` loads it.
 fn steamos_problem(sys: &Sys, module: Module) -> Option<(String, String)> {
     if !sys.is_steamos() {
         return None;
@@ -645,18 +642,13 @@ fn steamos_problem(sys: &Sys, module: Module) -> Option<(String, String)> {
     let release = sys.kernel_release();
     // The same release string is a different build in each SteamOS channel, so the build ID decides.
     let build_id = sys.kernel_build_id().unwrap_or_default();
-    if !install::prebuilt_available(sys, module) {
+    if install::downloaded_version(sys, module).is_none() {
+        let exe = shell_quote(&sys.exe);
         return Some((
-            format!("This launcher has no prebuilt {name} module for SteamOS kernel {release} (build ID {build_id}), and SteamOS has no DKMS."),
-            "Use a pingu-launcher release that lists this build ID.\nA maintainer adds it with `make steamos-modules` and rebuilds the launcher with `make launcher-dist`.".into(),
-        ));
-    }
-    let exe = shell_quote(&sys.exe);
-    let command = format!("sudo {exe} module {}", module.subcommand());
-    if !sys.exists(&format!("{STEAMOS_MODULES}/modules/{build_id}/{name}.ko")) {
-        return Some((
-            format!("The prebuilt {name} module for this SteamOS kernel is not installed."),
-            command,
+            format!(
+                "The {name} module for SteamOS kernel {release} (build ID {build_id}) is not installed."
+            ),
+            format!("sudo {exe} module {}", module.subcommand()),
         ));
     }
     Some((
@@ -785,7 +777,11 @@ fn policy_module_state(sys: &Sys) -> Check {
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty());
         return match loaded {
-            Some(loaded) if loaded != version => {
+            // A downloaded module may be newer than this launcher's sources.
+            Some(loaded)
+                if loaded != version
+                    && !(sys.is_steamos() && steamos::version_at_least(&loaded, &version)) =>
+            {
                 if install::installed_for_running_kernel(sys, Module::Policy) {
                     Check::problem(
                         TITLE,

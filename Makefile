@@ -17,8 +17,6 @@ LAUNCHER_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' launcher/Cargo.t
 DIST_ENGINE ?= podman
 DIST_IMAGE ?= pingu-launcher-dist
 DIST_DIR := $(BUILD_DIR)/dist
-# The prebuilt SteamOS modules (`make steamos-modules`) that the release builds embed.
-STEAMOS_RELEASES := $(BUILD_DIR)/steamos/releases
 # The static helper of the module build (needs `rustup target add x86_64-unknown-linux-musl`).
 MODULE_TOOL := pingu-policy/validation/pingu-module-tool
 MODULE_TOOL_TARGET := x86_64-unknown-linux-musl
@@ -48,7 +46,6 @@ endef
 .PHONY: all bootstrap test-binaries module-validation-assets
 .PHONY: launcher launcher-check launcher-dist launcher-screenshot
 .PHONY: test module-profile-check module-probe module-check
-.PHONY: steamos-modules
 
 all: launcher
 
@@ -79,16 +76,15 @@ launcher-screenshot: pingu-policy/validation/manifest.json
 	cargo run --locked --manifest-path launcher/Cargo.toml --example screenshot -- $(abspath docs/images/launcher.png)
 
 # A release for other distributions: built on Debian 11, so it needs glibc 2.31 or newer.
-# It embeds the SteamOS modules, which `make steamos-modules` builds and tests first, and
-# carries no local paths: the build remaps them and the result is checked.
+# It carries no local paths: the build remaps them and the result is checked.
 DIST_BINARY := $(DIST_DIR)/target/release/pingu-launcher
-launcher-dist: pingu-policy/validation/manifest.json steamos-modules
+launcher-dist: pingu-policy/validation/manifest.json
 	$(DIST_ENGINE) build -t $(DIST_IMAGE) -f dist/Containerfile dist
 	mkdir -p $(DIST_DIR)
 	$(DIST_ENGINE) run --rm -v $(CURDIR):/src:Z -v pingu-cargo-registry:/root/.cargo/registry \
 		-w /src -e CARGO_TARGET_DIR=/src/$(DIST_DIR)/target \
 		-e RUSTFLAGS='$(CONTAINER_REMAP)' -e PINGU_HOOK_RUSTFLAGS='$(CONTAINER_REMAP)' \
-		-e PINGU_STEAMOS_DIR=/src/$(STEAMOS_RELEASES) $(DIST_IMAGE) \
+		$(DIST_IMAGE) \
 		cargo build --release --locked --manifest-path launcher/Cargo.toml
 	$(call check_anonymous,$(DIST_BINARY))
 
@@ -157,11 +153,6 @@ pingu-policy/validation/manifest.json: $(BUILD_DIR)/avx2-run-static $(BUILD_DIR)
 	cp tools/xstate-probe.c tools/avx2-run.c tools/avx512-policy.h pingu-policy/validation/src/tools/
 
 module-validation-assets: pingu-policy/validation/manifest.json
-
-# SteamOS has no DKMS: build and VM-validate the modules for Valve's current kernels (STEAMOS_ARGS="--series 618").
-# The launcher embeds the result when it is built with PINGU_STEAMOS_DIR (launcher-dist does).
-steamos-modules: pingu-policy/validation/manifest.json
-	/usr/bin/python3 tools/steamos-prebuilt.py --jobs $(JOBS) $(STEAMOS_ARGS)
 
 module-check: module-probe module-validation-assets
 	$(MODULE_TOOL) validate --package pingu-policy --headers $(MODULE_HEADERS) --kernel-release $(MODULE_KERNEL_RELEASE)

@@ -58,7 +58,7 @@ impl Fixture {
                 cpuid_faulting: faulting,
                 native_xcr0: wide_xcr0,
                 arm_check: arm_ok,
-                steamos_modules: &[],
+                module_key: &[],
                 github_url: String::new(),
             },
             home: Home {
