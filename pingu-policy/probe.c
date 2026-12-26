@@ -1,5 +1,4 @@
 #include <linux/atomic.h>
-#include <linux/cpuhotplug.h>
 #include <linux/init.h>
 #if __has_include(<linux/irq-entry-common.h>)
 #include <linux/irq-entry-common.h>
@@ -11,12 +10,10 @@
 #include <linux/mutex.h>
 #include <linux/percpu.h>
 #include <linux/stop_machine.h>
-#include <linux/syscore_ops.h>
 #include <linux/utsname.h>
 #include <asm/cpufeature.h>
 #include <asm/fpu/types.h>
 #include <asm/fpu/xcr.h>
-#include <asm/msr.h>
 #include <asm/smap.h>
 #include <asm/text-patching.h>
 
@@ -35,8 +32,6 @@ static void (*kernel_text_sync)(void);
 static unsigned long (*kernel_lookup)(const char *);
 static bool policy_ready;
 module_param_named(ready, policy_ready, bool, 0444);
-static bool ibt_disabled;
-module_param_named(ibt_disabled, ibt_disabled, bool, 0444);
 static bool fred_hooks;
 module_param_named(fred, fred_hooks, bool, 0444);
 static bool xcr0_policy_active;
@@ -75,9 +70,25 @@ struct nmi_states {
 	u64 xcr0[16];
 };
 static DEFINE_PER_CPU(struct nmi_states, nmi_states);
-unsigned long xcr0_probe_continuations[ARRAY_SIZE(xcr0_profile_names)];
 /* Runtime addresses of the kernel symbols that replayed instructions refer to. */
 unsigned long xcr0_probe_targets[XCR0_PROFILE_TARGET_COUNT];
+/* The placeholder of each trampoline's jump back, in the order of patches[]. */
+extern unsigned char *const xcr0_probe_jumps[];
+
+void xcr0_call_text_poke_single(void *, const void *, size_t, const void *, void *function);
+#if XCR0_TEXT_POKE_ATOMIC_CUSTOM
+void xcr0_call_text_poke_custom(void (*write)(void *, const void *, size_t), void *, const void *,
+		size_t, void *function);
+#else
+void xcr0_call_text_poke(void *, const void *, size_t, void *function);
+#endif
+void xcr0_call_text_sync(void *function);
+unsigned long xcr0_call_lookup(const char *name, void *function);
+
+static unsigned long lookup_symbol(const char *name)
+{
+	return xcr0_call_lookup(name, kernel_lookup);
+}
 
 extern irqentry_state_t xcr0_probe_original(struct pt_regs *regs);
 /* Return types differ by kernel version (void, bool or long); forwarding all of rax is valid for each. */
@@ -318,10 +329,11 @@ static int __nocfi install_atomic_entry(void *data)
 	struct entry_patch *patch = data;
 
 #if XCR0_TEXT_POKE_ATOMIC_CUSTOM
-	kernel_text_poke_custom(write_atomic_text, patch->site, patch->branch, sizeof(u64));
+	xcr0_call_text_poke_custom(write_atomic_text, patch->site, patch->branch, sizeof(u64),
+			kernel_text_poke_custom);
 #else
 	/* The custom helper is unavailable; all other CPUs are stopped, so a plain poke is equivalent. */
-	kernel_text_poke(patch->site, patch->branch, sizeof(u64));
+	xcr0_call_text_poke(patch->site, patch->branch, sizeof(u64), kernel_text_poke);
 #endif
 	return 0;
 }
@@ -342,6 +354,18 @@ static int __nocfi install_patches(void)
 			return -EBUSY;
 		}
 	}
+	/* The trampolines must be complete before anything jumps into them. */
+	for (index = 0; index < ARRAY_SIZE(patches); index++) {
+		struct entry_patch *patch = &patches[index];
+		unsigned char *jump = xcr0_probe_jumps[index];
+		unsigned char branch[JMP32_INSN_SIZE] = { JMP32_INSN_OPCODE };
+		s32 relative = (patch->site + patch->length) - (jump + JMP32_INSN_SIZE);
+
+		if (patch->unused)
+			continue;
+		memcpy(branch + 1, &relative, sizeof(relative));
+		xcr0_call_text_poke_single(jump, branch, sizeof(branch), NULL, kernel_text_poke_single);
+	}
 	for (index = 0; index < ARRAY_SIZE(patches); index++) {
 		struct entry_patch *patch = &patches[index];
 
@@ -352,13 +376,14 @@ static int __nocfi install_patches(void)
 			mutex_unlock(kernel_text_mutex);
 			return result;
 		}
-		kernel_text_sync();
+		xcr0_call_text_sync(kernel_text_sync);
 	}
 	for (index = 0; index < ARRAY_SIZE(patches); index++) {
 		struct entry_patch *patch = &patches[index];
 
 		if (!patch->unused && !patch->atomic_entry)
-			kernel_text_poke_single(patch->site, patch->branch, JMP32_INSN_SIZE, NULL);
+			xcr0_call_text_poke_single(patch->site, patch->branch, JMP32_INSN_SIZE, NULL,
+					kernel_text_poke_single);
 	}
 	mutex_unlock(kernel_text_mutex);
 	return 0;
@@ -369,90 +394,6 @@ static const unsigned char endbr[] = { 0xf3, 0x0f, 0x1e, 0xfa };
 static const unsigned char sealed_endbr[][4] = {
 	{ 0x0f, 0x1f, 0x40, 0xd6 }, { 0x66, 0x0f, 0x1f, 0x00 },
 };
-
-/*
- * The trampolines return into the middle of a hooked function through an indirect jump, which
- * an IBT-enforcing CPU rejects. Kernel IBT is therefore switched off (ENDBR_EN in the
- * supervisor CET MSR) on every CPU, including ones that come online or resume later.
- */
-#define POLICY_S_CET_MSR 0x6a2
-#define POLICY_ENDBR_EN BIT(2)
-
-static enum cpuhp_state ibt_state;
-
-static void ibt_set_current(bool enable)
-{
-	u32 low, high;
-
-	if (rdmsr_safe(POLICY_S_CET_MSR, &low, &high))
-		return;
-	if (enable)
-		low |= POLICY_ENDBR_EN;
-	else
-		low &= ~POLICY_ENDBR_EN;
-	wrmsr_safe(POLICY_S_CET_MSR, low, high);
-}
-
-static int ibt_cpu_online(unsigned int cpu)
-{
-	ibt_set_current(false);
-	return 0;
-}
-
-static void ibt_enable_on_cpu(void *unused)
-{
-	ibt_set_current(true);
-}
-
-#if XCR0_HAVE_SYSCORE_STRUCT
-static void ibt_syscore_resume(void *data)
-{
-	ibt_set_current(false);
-}
-
-static const struct syscore_ops ibt_syscore_ops = { .resume = ibt_syscore_resume };
-static struct syscore ibt_syscore = { .ops = &ibt_syscore_ops };
-#define ibt_syscore_register() register_syscore(&ibt_syscore)
-#define ibt_syscore_unregister() unregister_syscore(&ibt_syscore)
-#else
-static void ibt_syscore_resume(void)
-{
-	ibt_set_current(false);
-}
-
-static struct syscore_ops ibt_syscore_ops = { .resume = ibt_syscore_resume };
-#define ibt_syscore_register() register_syscore_ops(&ibt_syscore_ops)
-#define ibt_syscore_unregister() unregister_syscore_ops(&ibt_syscore_ops)
-#endif
-
-static int policy_ibt_off(void)
-{
-	int result;
-
-	if (!cpu_feature_enabled(X86_FEATURE_IBT))
-		return 0;
-	ibt_syscore_register();
-	/* Runs the callback on every online CPU now and on each CPU that comes online later. */
-	result = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "x86/pingu_policy:ibt", ibt_cpu_online, NULL);
-	if (result < 0) {
-		ibt_syscore_unregister();
-		return result;
-	}
-	ibt_state = result;
-	ibt_disabled = true;
-	pr_info("xcr0_probe: kernel IBT is switched off while the policy is loaded\n");
-	return 0;
-}
-
-static void policy_ibt_back_on(void)
-{
-	if (!ibt_disabled)
-		return;
-	cpuhp_remove_state_nocalls(ibt_state);
-	ibt_syscore_unregister();
-	on_each_cpu(ibt_enable_on_cpu, NULL, 1);
-	ibt_disabled = false;
-}
 
 static int __init __nocfi xcr0_probe_lookup_init(void)
 {
@@ -489,31 +430,31 @@ static int __init __nocfi xcr0_probe_setup(void)
 	result = xcr0_probe_lookup_init();
 	if (result)
 		return result;
-	build_id = (void *)kernel_lookup("vmlinux_build_id");
+	build_id = (void *)lookup_symbol("vmlinux_build_id");
 	if (!build_id || memcmp(build_id, xcr0_profile_build_id, sizeof(xcr0_profile_build_id))) {
 		pr_err("xcr0_probe: unsupported kernel build ID (running %*phN, module built for %*phN)\n",
 		       build_id ? (int)sizeof(xcr0_profile_build_id) : 0, build_id,
 		       (int)sizeof(xcr0_profile_build_id), xcr0_profile_build_id);
 		return -ENOEXEC;
 	}
-	kernel_text_mutex = (void *)kernel_lookup("text_mutex");
-	kernel_text_poke_single = (void *)kernel_lookup(XCR0_SYM_TEXT_POKE_SINGLE);
+	kernel_text_mutex = (void *)lookup_symbol("text_mutex");
+	kernel_text_poke_single = (void *)lookup_symbol(XCR0_SYM_TEXT_POKE_SINGLE);
 #if XCR0_TEXT_POKE_ATOMIC_CUSTOM
-	kernel_text_poke_custom = (void *)kernel_lookup(XCR0_SYM_TEXT_POKE_ATOMIC);
+	kernel_text_poke_custom = (void *)lookup_symbol(XCR0_SYM_TEXT_POKE_ATOMIC);
 	if (!kernel_text_poke_custom)
 		return -ENOENT;
 #else
-	kernel_text_poke = (void *)kernel_lookup(XCR0_SYM_TEXT_POKE_ATOMIC);
+	kernel_text_poke = (void *)lookup_symbol(XCR0_SYM_TEXT_POKE_ATOMIC);
 	if (!kernel_text_poke)
 		return -ENOENT;
 #endif
-	kernel_text_sync = (void *)kernel_lookup(XCR0_SYM_TEXT_POKE_SYNC);
+	kernel_text_sync = (void *)lookup_symbol(XCR0_SYM_TEXT_POKE_SYNC);
 	if (!kernel_text_mutex || !kernel_text_poke_single || !kernel_text_sync)
 		return -ENOENT;
 	for (index = 0; index < ARRAY_SIZE(xcr0_profile_target_names); index++) {
 		if (!xcr0_profile_target_names[index][0])
 			continue;
-		xcr0_probe_targets[index] = kernel_lookup(xcr0_profile_target_names[index]);
+		xcr0_probe_targets[index] = lookup_symbol(xcr0_profile_target_names[index]);
 		if (!xcr0_probe_targets[index])
 			return -ENOENT;
 		xcr0_probe_targets[index] += xcr0_profile_target_addends[index];
@@ -535,7 +476,7 @@ static int __init __nocfi xcr0_probe_setup(void)
 			return -ENOEXEC;
 		patch->length = xcr0_profile_lengths[index];
 		memcpy(patch->expected, xcr0_profile_entries[index], sizeof(patch->expected));
-		patch->site = (void *)kernel_lookup(name);
+		patch->site = (void *)lookup_symbol(name);
 		if (!patch->site)
 			return -ENOENT;
 		patch->site += xcr0_profile_skips[index];
@@ -572,9 +513,8 @@ static int __init __nocfi xcr0_probe_setup(void)
 		memset(patch->branch, 0x90, patch->length);
 		patch->branch[0] = JMP32_INSN_OPCODE;
 		memcpy(patch->branch + 1, &relative, sizeof(relative));
-		xcr0_probe_continuations[index] = (unsigned long)(patch->site + patch->length);
 	}
-	result = xcr0_policy_prepare(kernel_lookup, true);
+	result = xcr0_policy_prepare(lookup_symbol, true);
 	if (result)
 		return result;
 	result = install_patches();
@@ -596,7 +536,7 @@ static void __init __nocfi cpuid_hooks_start(void)
 	int result = xcr0_probe_lookup_init();
 
 	if (!result)
-		result = xcr0_policy_prepare(kernel_lookup, false);
+		result = xcr0_policy_prepare(lookup_symbol, false);
 	if (!result)
 		result = xcr0_policy_start();
 	if (result) {
@@ -616,10 +556,7 @@ static void __init stop_features(void)
 	cpuid_fault_state = CPUID_FAULT_UNAVAILABLE;
 }
 
-/*
- * The features that can be undone start first and the kernel patches last. IBT goes off before
- * those: even the kallsyms lookup is an indirect call into a function whose ENDBR is sealed.
- */
+/* The features that can be undone start first and the kernel patches last. */
 static int __init __nocfi xcr0_probe_init(void)
 {
 	int result;
@@ -640,12 +577,7 @@ static int __init __nocfi xcr0_probe_init(void)
 	cpuid_fault_state = result;
 	/* A kernel that already runs with XCR0 7 has nothing to restrict. */
 	if (normal_xcr0 != 7 || force_xcr0_hooks) {
-		result = policy_ibt_off();
-		if (!result) {
-			result = xcr0_probe_setup();
-			if (result)
-				policy_ibt_back_on();
-		}
+		result = xcr0_probe_setup();
 		if (result) {
 			stop_features();
 			return result;
@@ -662,7 +594,7 @@ static int __init __nocfi xcr0_probe_init(void)
 
 module_init(xcr0_probe_init);
 MODULE_LICENSE("GPL");
-MODULE_VERSION("0.5.1");
+MODULE_VERSION("0.5.2");
 MODULE_INFO(xcr0_build_id, XCR0_PROFILE_BUILD_ID);
 MODULE_INFO(xcr0_vm_validated, XCR0_PROFILE_VALIDATED_TEXT);
 MODULE_DESCRIPTION("Experimental exact-XCR0 policy, UMIP limit fixup and CPUID faulting emulation for a verified stock kernel");

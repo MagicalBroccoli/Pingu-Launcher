@@ -1,6 +1,6 @@
 # pingu-policy Module
 
-Version 0.5.1; module `pingu_policy`, DKMS package `pingu-policy`.
+Version 0.5.2; module `pingu_policy`, DKMS package `pingu-policy`.
 
 See the installation guide in `../docs/cli.md` and the kernel design and
 recovery notes in `../docs/kernel-module.md`. Those paths refer to the source
@@ -24,8 +24,7 @@ The module does three jobs, each only where the machine needs it:
 
 Read-only parameters under `/sys/module/pingu_policy/parameters/`: `ready`,
 `xcr0_policy`, `umip_fixup`, `cpuid_fault` (`native`, `emulated` while the hypervisor
-runs, `on_demand`, `busy` while SVM is in use, `unavailable`), `fred`,
-`ibt_disabled`. The only load parameter, `emulate_cpuid_fault` (default `Y`), turns the
+runs, `on_demand`, `busy` while SVM is in use, `unavailable`), `fred`. The only load parameter, `emulate_cpuid_fault` (default `Y`), turns the
 hypervisor off.
 
 The build requires, for the kernel it targets: its header package, the compiler
@@ -83,11 +82,9 @@ Do not overwrite source of an installed version with different code.
 This is experimental runtime kernel patching, not standard livepatch and not a
 security boundary. Unsupported kernel instructions/configuration are rejected.
 FRED needs no boot parameter: on a FRED boot the module hooks the FRED entry points.
-Kernel IBT is switched off for as long as the module is loaded (`ibt_disabled` reads
-`Y` in `/sys/module/pingu_policy/parameters/`), because the hook trampolines are not
-valid indirect branch targets. If a FRED kernel's entry points cannot be hooked, the
+Kernel IBT stays enforced. If a FRED kernel's entry points cannot be hooked, the
 module returns `ENODEV` before reading symbols or patching anything, so the boot is
 unaffected and the module simply stays unloaded; boot with `fred=off` then. The VM
-gate boots its guest with the features of the build host. A VM pass does not prove
-hardware error recovery, suspend/hotplug, performance, or protected-game compatibility.
+gate boots its guest with the features of the build host and takes a CPU offline and
+online. A VM pass does not prove hardware error recovery, suspend, performance, or protected-game compatibility.
 Preserve the exact-XCR0-compatible userspace runtime and the game's existing settings.

@@ -161,9 +161,9 @@ it with `mokutil --import`, and the build signs the module with it. The manual s
 other distributions are:
 
 ```sh
-sudo pingu-launcher module export /usr/src/pingu-policy-0.5.1
-sudo dkms add -m pingu-policy -v 0.5.1
-sudo dkms install -m pingu-policy -v 0.5.1 -k "$(uname -r)"
+sudo pingu-launcher module export /usr/src/pingu-policy-0.5.2
+sudo dkms add -m pingu-policy -v 0.5.2
+sudo dkms install -m pingu-policy -v 0.5.2 -k "$(uname -r)"
 ```
 
 DKMS automatically runs static checks and, when QEMU and KVM are available, the full VM
@@ -190,7 +190,7 @@ project does not disable Secure Boot, enroll keys or bypass lockdown.
 After successful native testing, optionally enable loading on future boots:
 
 ```sh
-sudo install -Dm644 /usr/src/pingu-policy-0.5.1/modules-load.d/pingu-policy.conf /etc/modules-load.d/pingu-policy.conf
+sudo install -Dm644 /usr/src/pingu-policy-0.5.2/modules-load.d/pingu-policy.conf /etc/modules-load.d/pingu-policy.conf
 ```
 
 See [kernel-module.md](kernel-module.md) for recovery and validation limits. What each

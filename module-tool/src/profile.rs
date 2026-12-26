@@ -757,8 +757,6 @@ pub fn plan_window(
 pub struct Features {
     pub lass: bool,
     pub task_fpu: bool,
-    /// Kernels from 7.x register a `struct syscore` instead of `struct syscore_ops`.
-    pub syscore_struct: bool,
     /// The kernel has FRED entry code and every FRED hook could be planned.
     pub fred: bool,
     pub text_poke_single: String,
@@ -913,18 +911,9 @@ pub fn detect_features(headers: &Path, symbols: &Symbols, extra: &[PathBuf]) -> 
             break;
         }
     }
-    let syscore_struct = match roots
-        .iter()
-        .map(|root| root.join("include/linux/syscore_ops.h"))
-        .find(|path| path.is_file())
-    {
-        Some(path) => read_text(&path)?.contains("struct syscore {"),
-        None => false,
-    };
     Ok(Features {
         lass,
         task_fpu,
-        syscore_struct,
         fred: false,
         text_poke_single: single.unwrap().to_string(),
         text_poke_sync: sync.unwrap().to_string(),
@@ -1278,7 +1267,6 @@ pub fn header_text(profile: &Profile) -> String {
          #define XCR0_HAVE_LASS {lass}\n\
          #define XCR0_HAVE_TASK_FPU {task_fpu}\n\
          #define XCR0_PROFILE_FRED {fred}\n\
-         #define XCR0_HAVE_SYSCORE_STRUCT {syscore_struct}\n\
          #define XCR0_SYM_TEXT_POKE_SINGLE {single}\n\
          #define XCR0_SYM_TEXT_POKE_SYNC {sync}\n\
          #define XCR0_SYM_TEXT_POKE_ATOMIC {atomic}\n\
@@ -1302,7 +1290,6 @@ pub fn header_text(profile: &Profile) -> String {
         lass = i32::from(features.lass),
         task_fpu = i32::from(features.task_fpu),
         fred = i32::from(features.fred),
-        syscore_struct = i32::from(features.syscore_struct),
         single = c_string(&features.text_poke_single),
         sync = c_string(&features.text_poke_sync),
         atomic = c_string(&features.text_poke_atomic),
@@ -1817,7 +1804,6 @@ mod tests {
             features: Features {
                 lass: false,
                 task_fpu: true,
-                syscore_struct: false,
                 fred: false,
                 text_poke_single: "text_poke_bp".into(),
                 text_poke_sync: "text_poke_sync".into(),

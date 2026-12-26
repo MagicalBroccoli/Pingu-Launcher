@@ -633,6 +633,29 @@ static bool umip_limits_test(void)
 	return success;
 }
 
+static bool set_cpu1_online(const char *value)
+{
+	int descriptor = open("/sys/devices/system/cpu/cpu1/online", O_WRONLY | O_CLOEXEC);
+	bool success = descriptor >= 0 && write(descriptor, value, 1) == 1;
+
+	if (descriptor >= 0)
+		close(descriptor);
+	return success;
+}
+
+/* Suspend takes the same path: every secondary CPU goes offline and boots again. */
+static void cpu_hotplug_test(void)
+{
+	if (access("/sys/devices/system/cpu/cpu1/online", W_OK)) {
+		puts("CPU hotplug test skipped: one CPU");
+		return;
+	}
+	for (unsigned int round = 0; round < 3; round++) {
+		check("CPU offline", set_cpu1_online("0"));
+		check("CPU online again", set_cpu1_online("1"));
+	}
+}
+
 static int module_probe_tests(void)
 {
 	uint64_t original_xcr0 = read_xcr(0);
@@ -658,6 +681,7 @@ static int module_probe_tests(void)
 		check("load VM entry hook", result == 0);
 		if (result)
 			break;
+		cpu_hotplug_test();
 		check("SGDT and SIDT report real limits", umip_limits_test());
 		check("unrestricted instructions with entry hook", child_succeeded(start_program(
 			(char *const[]){ "/xstate-probe", "--expect=avx512", NULL })));

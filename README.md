@@ -159,8 +159,8 @@ CachyOS), which is when the private runtime is needed.
   Package names for other distributions are in [pingu-policy/README.md](pingu-policy/README.md).
 - No kernel command line change is needed: `pingu_policy` reports the limits of a system
   without UMIP itself, emulates CPUID faulting on AMD CPUs without it (a CPU that cannot
-  be emulated needs one with native support), hooks the FRED entry points and switches
-  kernel IBT off while it is loaded. `clearcpuid=umip`, `fred=off`, `ibt=off` and the old
+  be emulated needs one with native support), hooks the FRED entry points and works
+  with kernel IBT enforced. `clearcpuid=umip`, `fred=off`, `ibt=off` and the old
   `cpuid_fault_emulation` module are deprecated; see
   [docs/cli.md](docs/cli.md#migrating-from-cpuid_fault_emulation-and-clearcpuidumip).
 - The private runtime is only needed for games that need AVX-512 hidden, and only on hosts whose

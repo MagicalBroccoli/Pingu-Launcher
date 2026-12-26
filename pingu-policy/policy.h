@@ -3,7 +3,19 @@
 
 #include <linux/types.h>
 
+struct kernel_clone_args;
+struct pt_regs;
+struct rcu_head;
 struct task_struct;
+
+/* Calls of kernel functions through pointers, without an indirect branch (trampoline.S). */
+long xcr0_call_arch_prctl(const struct pt_regs *regs, void *function);
+int xcr0_call_copy_thread(struct task_struct *task, const struct kernel_clone_args *arguments,
+		void *function);
+void xcr0_call_task(struct task_struct *task, void *function);
+void xcr0_call_rcu(struct rcu_head *head, void *function);
+void xcr0_call_ret_from_fork(struct task_struct *previous, struct pt_regs *regs,
+		int (*thread)(void *), void *argument, void *function);
 
 bool xcr0_task_active(struct task_struct *task);
 /* With lifecycle false only the arch_prctl hooks are installed (CPUID faulting on demand, no XCR0 policy). */

@@ -156,14 +156,14 @@ static long __nocfi call_arch_prctl(int option, unsigned long argument,
 	if (apply_arch_prctl(option, argument, &result))
 		return result;
 	if (option != ARCH_SET_CPUID)
-		return original(regs);
+		return xcr0_call_arch_prctl(regs, original);
 	/* Starts the CPUID faulting hypervisor if this is the first process that wants it. */
 	request = pingu_cpuid_fault_request(!argument);
 	if (request < 0)
 		return request;
 	if (request > 0)
 		return 0;
-	result = original(regs);
+	result = xcr0_call_arch_prctl(regs, original);
 	pingu_cpuid_fault_release();
 	return result;
 }
@@ -187,7 +187,7 @@ static long __nocfi policy_arch_prctl32_compat(const struct pt_regs *regs)
 static int __nocfi policy_copy_thread(struct task_struct *task, const struct kernel_clone_args *arguments)
 {
 	unsigned int state = task_state(current);
-	int result = original_copy_thread(task, arguments);
+	int result = xcr0_call_copy_thread(task, arguments, original_copy_thread);
 
 	if (result || !state || (task->flags & (PF_KTHREAD | PF_USER_WORKER)))
 		return result;
@@ -200,27 +200,27 @@ static int __nocfi policy_copy_thread(struct task_struct *task, const struct ker
 static void __nocfi policy_free_task(struct task_struct *task)
 {
 	set_task_state(task, 0);
-	original_free_task(task);
+	xcr0_call_task(task, original_free_task);
 }
 
 /* Compilers may inline free_task() into its callers, so the final-put paths are hooked too. */
 static void __nocfi policy_put_task(struct task_struct *task)
 {
 	set_task_state(task, 0);
-	original_put_task(task);
+	xcr0_call_task(task, original_put_task);
 }
 
 static void __nocfi policy_delayed_free(struct rcu_head *head)
 {
 	set_task_state(container_of(head, struct task_struct, rcu), 0);
-	original_delayed_free(head);
+	xcr0_call_rcu(head, original_delayed_free);
 }
 
 static void noinstr __nocfi policy_ret_from_fork(struct task_struct *previous,
 		struct pt_regs *regs, int (*function)(void *), void *argument)
 {
 	instrumentation_begin();
-	original_ret_from_fork(previous, regs, function, argument);
+	xcr0_call_ret_from_fork(previous, regs, function, argument, original_ret_from_fork);
 	instrumentation_end();
 	if (xcr0_task_active(current))
 		xsetbv(XCR_XFEATURE_ENABLED_MASK, 7);

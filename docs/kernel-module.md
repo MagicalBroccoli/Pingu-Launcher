@@ -65,7 +65,8 @@ mandatory for the SteamOS builds and for `make module-check`). It checks exec/fo
 XSAVE/XSAVEC, ptrace, breakpoints, migration, real 32-bit syscall entry and
 unrestricted vector/PKRU preservation. The guest runs with the CPU features that
 `-cpu host` exposes, so on a host with IBT or FRED the module is tested with them
-active. Stress
+active. It takes a CPU
+offline and online with the module loaded. Stress
 includes 512 installation-time NMI requests, another 40 during execution and
 10,000 inherited children; tracked records must drain to zero. Timeouts/failures kill the owned test process group
 and prevent the module from being marked built.
@@ -93,7 +94,7 @@ Kernels before 6.6 (including 6.1 LTS) are not supported: their entry code diffe
 structurally (assembly `ret_from_fork`, older kernel helper APIs), and the build
 rejects them. Also refused: `CONFIG_CFI`, randomized
 structure layout and kernels already carrying the built-in policy. Not covered
-by the VM suite: bare-metal Intel hosts, suspend/hotplug and long-running
+by the VM suite: bare-metal Intel hosts, suspend and long-running
 stability. A vendor kernel that rewrites its entry code can still fail the
 build; it fails closed with a message naming the unsupported instruction.
 
@@ -107,18 +108,14 @@ not prove all instruction races or hardware fault paths.
 Neither needs a kernel command line change.
 
 **IBT.** A kernel built with `CONFIG_X86_KERNEL_IBT` on a CPU with IBT makes the CPU
-fault (`#CP`) on an indirect branch to anything but an `ENDBR`. The module breaks that
-rule in two ways: the trampolines return into the middle of a hooked function through an
-indirect jump, and it calls kernel functions through pointers (`kallsyms_lookup_name`,
-the original lifecycle functions) whose `ENDBR` the kernel has sealed. Before it looks up
-any symbol, the module clears `ENDBR_EN` in the supervisor CET MSR (`0x6a2`) on every
-online CPU. A CPU hotplug callback repeats this on CPUs that come online later, and a
-syscore resume handler on the boot CPU after suspend or hibernation. If the load fails
-afterwards the bit is set again. `ibt_disabled` in `/sys/module/pingu_policy/parameters/`
-reads `Y` when the module switched IBT off, and the kernel stays without IBT until
-reboot. Kernels without `CONFIG_X86_KERNEL_IBT`, with `ibt=off` or on CPUs without IBT
-are not touched. The `ibt` flag in `/proc/cpuinfo` only says that the CPU supports it,
-not that the kernel enforces it.
+fault (`#CP`) on an indirect branch to anything but an `ENDBR`, and IBT stays enforced
+while the module is loaded. The module has no such branch into the kernel: each trampoline
+returns into its hooked function with a direct jump that is written when the module loads,
+and kernel functions whose `ENDBR` the kernel has sealed (`kallsyms_lookup_name`, the
+original lifecycle functions) are entered with `RET`, which IBT does not track. Module
+versions up to 0.5.1 switched IBT off instead, which hung the machine whenever a CPU came
+online again (CPU hotplug, resume from S3), because the kernel enables IBT on that CPU
+before the module could switch it off.
 
 **FRED.** The module selects its hooks from the CPU feature the kernel runs with. FRED
 dispatches to the same functions as the IDT entry code for system calls, interrupts, NMIs
