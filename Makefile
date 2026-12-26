@@ -5,6 +5,10 @@ BUILD_DIR := build
 WORK_DIR := $(abspath .work)
 TOOLS_PREFIX := $(WORK_DIR)/toolchain
 MUSL_CC := $(TOOLS_PREFIX)/bin/musl-gcc
+MUSL_SHA256 := a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
+MUSL_URLS := https://musl.libc.org/releases/musl-1.2.5.tar.gz \
+	https://sources.buildroot.net/musl/musl-1.2.5.tar.gz \
+	https://deb.debian.org/debian/pool/main/m/musl/musl_1.2.5.orig.tar.gz
 BASE_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -march=x86-64 -mtune=generic -fcf-protection=none -ffile-prefix-map=$(CURDIR)=/src
 MODULE_KERNEL_RELEASE ?= $(shell uname -r)
 MODULE_HEADERS ?= /usr/lib/modules/$(MODULE_KERNEL_RELEASE)/build
@@ -92,13 +96,16 @@ bootstrap: $(MUSL_CC)
 
 $(WORK_DIR)/downloads/musl-1.2.5.tar.gz:
 	mkdir -p $(dir $@) $(TMPDIR)
-	curl -fL --max-time 120 -o $@.part https://musl.libc.org/releases/musl-1.2.5.tar.gz
-	printf '%s  %s\n' a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 $@.part | sha256sum -c -
+	for url in $(MUSL_URLS); do \
+		curl -fL --connect-timeout 20 --max-time 120 -o $@.part $$url \
+			&& printf '%s  %s\n' $(MUSL_SHA256) $@.part | sha256sum -c - && break; \
+		rm -f $@.part; \
+	done
 	mv $@.part $@
 
 $(MUSL_CC): $(WORK_DIR)/downloads/musl-1.2.5.tar.gz
 	mkdir -p $(TMPDIR)
-	printf '%s  %s\n' a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 $< | sha256sum -c -
+	printf '%s  %s\n' $(MUSL_SHA256) $< | sha256sum -c -
 	tar -xzf $< -C $(WORK_DIR)
 	cd $(WORK_DIR)/musl-1.2.5 && ./configure --prefix=$(TOOLS_PREFIX) --disable-shared CC=$(CC) CFLAGS='-O2 -march=x86-64 -mtune=generic'
 	$(MAKE) -C $(WORK_DIR)/musl-1.2.5 -j$(JOBS)

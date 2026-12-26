@@ -45,6 +45,11 @@ jobs:
             cargo fmt --manifest-path "$crate/Cargo.toml" --all --check
           done
 
+      - uses: actions/cache@v4
+        with:
+          path: .work/downloads/musl-1.2.5.tar.gz
+          key: musl-1.2.5
+
       # The static test helpers and the module tool the launcher embeds.
       - name: Build module fixtures
         run: make bootstrap pingu-policy/validation/manifest.json
