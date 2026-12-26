@@ -385,24 +385,30 @@ fn patch_to_syscall(address: u64) -> bool {
 
 fn executable_mapping_protection(page: u64, page_size: u64) -> Option<c_int> {
     let end = page.checked_add(page_size)?;
+    let mut protection = None;
     crate::maps::find_line(|line| {
-        crate::maps::parse(line).is_some_and(|mapping| {
-            mapping.start <= page
-                && mapping.end >= end
-                && mapping.permissions.len() == 4
-                && mapping.permissions[0] == b'r'
-                && mapping.permissions[2] == b'x'
-        })
-    })
-    .then_some(libc::PROT_READ | libc::PROT_EXEC)
+        let Some(mapping) = crate::maps::parse(line) else {
+            return false;
+        };
+        if mapping.start > page || mapping.end < end {
+            return false;
+        }
+        protection = match mapping.permissions {
+            [b'r', b'-', b'x', _] => Some(libc::PROT_READ | libc::PROT_EXEC),
+            [b'r', b'w', b'x', _] => Some(libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC),
+            _ => None,
+        };
+        true
+    });
+    protection
 }
 
 #[cfg(test)]
 mod tests {
     #[cfg(not(miri))]
     use super::{
-        DIRECT_SYSCALL_THUNK, INT2E_INSTRUCTION, SYSCALL_INSTRUCTION,
-        executable_mapping_protection, patch_to_syscall, skip_int2e_fault,
+        DIRECT_SYSCALL_THUNK, INT2E_INSTRUCTION, SYSCALL_INSTRUCTION, patch_to_syscall,
+        skip_int2e_fault,
     };
     use super::{direct_path_eflags, next_instruction};
     #[cfg(not(miri))]
@@ -484,19 +490,23 @@ mod tests {
     // real OS-level permission introspection at all.
     #[cfg(not(miri))]
     #[test]
-    fn patches_int2e_at_even_and_odd_addresses_and_restores_rx() {
+    fn patches_int2e_and_preserves_executable_mapping_permissions() {
         let _serial = PATCH_TEST_LOCK.lock().unwrap();
-        for offset in [0x10, 0x11] {
+        for (offset, writable) in [(0x10, false), (0x11, true)] {
             let page = CodePage::new(offset, true);
+            if writable {
+                let rwx = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+                assert_eq!(unsafe { libc::mprotect(page.0.cast(), PAGE_SIZE, rwx) }, 0);
+            }
             assert!(patch_to_syscall(page.address(offset)));
             assert_eq!(page.bytes(offset), SYSCALL_INSTRUCTION);
-            assert_eq!(
-                executable_mapping_protection(
-                    page.address(offset) & !((PAGE_SIZE as u64) - 1),
-                    PAGE_SIZE as u64,
-                ),
-                Some(libc::PROT_READ | libc::PROT_EXEC)
-            );
+            let expected: &[u8] = if writable { b"rwxp" } else { b"r-xp" };
+            assert!(crate::maps::find_line(|line| {
+                crate::maps::parse(line).is_some_and(|mapping| {
+                    (mapping.start..mapping.end).contains(&page.address(offset))
+                        && mapping.permissions == expected
+                })
+            }));
             assert!(!patch_to_syscall(page.address(offset)));
         }
     }
