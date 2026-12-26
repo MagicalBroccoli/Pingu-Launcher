@@ -30,7 +30,32 @@ use libc::{sigaction as Sigaction, siginfo_t, sigset_t};
 type RealSigaction = unsafe extern "C" fn(c_int, *const Sigaction, *mut Sigaction) -> c_int;
 type RealFree = unsafe extern "C" fn(*mut c_void);
 type RealMalloc = unsafe extern "C" fn(usize) -> *mut c_void;
-type Snapshot = MaybeUninit<Sigaction>;
+
+struct Snapshot {
+    action: MaybeUninit<Sigaction>,
+    reset: AtomicBool,
+}
+
+impl Snapshot {
+    // A consumed one-shot handler stays attached until the next installation frees it.
+    fn logical_action(&self, deliver: bool) -> MaybeUninit<Sigaction> {
+        let action = self.action.as_ptr();
+        let one_shot = unsafe {
+            (*action).sa_flags & libc::SA_RESETHAND != 0
+                && !matches!((*action).sa_sigaction, libc::SIG_DFL | libc::SIG_IGN)
+        };
+        let reset = if deliver && one_shot {
+            self.reset.swap(true, Ordering::AcqRel)
+        } else {
+            self.reset.load(Ordering::Acquire)
+        };
+        if reset {
+            MaybeUninit::zeroed()
+        } else {
+            self.action
+        }
+    }
+}
 
 struct SignalSlot {
     current: AtomicPtr<Snapshot>,
@@ -47,26 +72,28 @@ impl SignalSlot {
         }
     }
 
-    fn copy_saved_action(&self) -> (Snapshot, *mut Snapshot) {
+    fn copy_saved_action(&self, deliver: bool) -> MaybeUninit<Sigaction> {
         self.readers.fetch_add(1, Ordering::SeqCst);
         let snapshot = self.current.load(Ordering::SeqCst);
         let action = if snapshot.is_null() {
             MaybeUninit::zeroed()
         } else {
-            unsafe { snapshot.read() }
+            unsafe { (*snapshot).logical_action(deliver) }
         };
         self.readers.fetch_sub(1, Ordering::SeqCst);
-        (action, snapshot)
+        action
     }
 
-    unsafe fn release_snapshot(&self, snapshot: *mut Snapshot) {
+    unsafe fn release_snapshot(&self, snapshot: *mut Snapshot) -> Option<MaybeUninit<Sigaction>> {
         if snapshot.is_null() {
-            return;
+            return None;
         }
         while self.readers.load(Ordering::SeqCst) != 0 {
             yield_thread();
         }
+        let previous = unsafe { (*snapshot).logical_action(false) };
         unsafe { libc::free(snapshot.cast()) };
+        Some(previous)
     }
 }
 
@@ -506,19 +533,11 @@ pub unsafe extern "C" fn forward_signal(sig: c_int, info: *mut siginfo_t, contex
         restore_default_and_raise(sig);
         return;
     };
-    let (saved, saved_snapshot) = slot.copy_saved_action();
+    let saved = slot.copy_saved_action(true);
     let (handler, flags) = unsafe { ((*saved.as_ptr()).sa_sigaction, (*saved.as_ptr()).sa_flags) };
     if handler == libc::SIG_DFL {
         restore_default_and_raise(sig);
     } else if handler != libc::SIG_IGN {
-        if flags & libc::SA_RESETHAND != 0 {
-            let _ = slot.current.compare_exchange(
-                saved_snapshot,
-                ptr::null_mut(),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
-        }
         if flags & libc::SA_SIGINFO != 0 {
             let callback = unsafe {
                 core::mem::transmute::<
@@ -604,32 +623,22 @@ unsafe fn install_bridge(
     if snapshot.is_null() {
         return -1;
     }
-    unsafe { ptr::copy_nonoverlapping(requested.cast::<Snapshot>(), snapshot, 1) };
-    let previous_snapshot = slot.current.swap(snapshot, Ordering::SeqCst);
-    let mut previous_logical = MaybeUninit::<Sigaction>::uninit();
-    let have_previous_logical = !previous_snapshot.is_null();
-    if have_previous_logical {
-        unsafe {
-            ptr::copy_nonoverlapping(
-                previous_snapshot.cast::<Sigaction>(),
-                previous_logical.as_mut_ptr(),
-                1,
-            )
-        };
+    unsafe {
+        snapshot.write(Snapshot {
+            action: requested.cast::<MaybeUninit<Sigaction>>().read(),
+            reset: AtomicBool::new(false),
+        });
     }
+    let previous_snapshot = slot.current.swap(snapshot, Ordering::SeqCst);
     if unsafe { real(sig, bridge.as_ptr(), ptr::null_mut()) } == -1 {
         let failed = slot.current.swap(previous_snapshot, Ordering::SeqCst);
         unsafe { slot.release_snapshot(failed) };
         return -1;
     }
-    unsafe { slot.release_snapshot(previous_snapshot) };
+    let previous_logical = unsafe { slot.release_snapshot(previous_snapshot) };
     slot.owned.store(true, Ordering::Release);
     if !oldact.is_null() {
-        let source = if have_previous_logical {
-            previous_logical.as_ptr()
-        } else {
-            previous.as_ptr()
-        };
+        let source = previous_logical.as_ref().unwrap_or(&previous).as_ptr();
         unsafe { ptr::copy_nonoverlapping(source, oldact, 1) };
     }
     if crate::path::is_reflex() {
@@ -698,14 +707,11 @@ pub unsafe extern "C" fn sigaction(
                 return -1;
             };
             if slot.owned.load(Ordering::Acquire) {
-                let (saved, pointer) = slot.copy_saved_action();
-                if !pointer.is_null() {
-                    if !oldact.is_null() {
-                        // SAFETY: the reader-protected snapshot was copied by value.
-                        unsafe { ptr::copy_nonoverlapping(saved.as_ptr(), oldact, 1) };
-                    }
-                    return 0;
+                if !oldact.is_null() {
+                    let saved = slot.copy_saved_action(false);
+                    unsafe { ptr::copy_nonoverlapping(saved.as_ptr(), oldact, 1) };
                 }
+                return 0;
             }
         }
         return unsafe { real(signum, act, oldact) };
@@ -794,7 +800,11 @@ mod resolver_tests {
             (*saved.as_mut_ptr()).sa_flags = libc::SA_SIGINFO;
             (*saved.as_mut_ptr()).sa_sigaction = saved_handler as *const () as usize;
         }
-        SIGILL_SLOT.current.store(&mut saved, Ordering::Release);
+        let mut snapshot = Snapshot {
+            action: saved,
+            reset: AtomicBool::new(false),
+        };
+        SIGILL_SLOT.current.store(&mut snapshot, Ordering::Release);
         let mut info: siginfo_t = unsafe { core::mem::zeroed() };
         info.si_code = 2;
         let mut frame: libc::ucontext_t = unsafe { core::mem::zeroed() };
@@ -861,5 +871,24 @@ mod resolver_tests {
             physical.sa_sigaction,
             crate::artifact::resolver::signal_bridge as *const () as usize
         );
+
+        replacement.sa_flags |= libc::SA_RESETHAND;
+        for _ in 0..8 {
+            assert_eq!(
+                unsafe { sigaction(libc::SIGILL, &replacement, ptr::null_mut()) },
+                0
+            );
+            assert_eq!(unsafe { libc::raise(libc::SIGILL) }, 0);
+            assert_eq!(
+                unsafe { sigaction(libc::SIGILL, ptr::null(), &mut queried) },
+                0
+            );
+            assert_eq!(queried.sa_sigaction, libc::SIG_DFL);
+            assert_eq!(
+                unsafe { sigaction(libc::SIGILL, &original, &mut restored) },
+                0
+            );
+            assert_eq!(restored.sa_sigaction, libc::SIG_DFL);
+        }
     }
 }
