@@ -12,7 +12,8 @@ use core::ffi::{CStr, c_char, c_int};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 use pingu_protocol::environment::{
-    CPU_TOPOLOGY_CAPACITY, already_present, cpu_topology, override_capacity, overrides,
+    ARTIFACT_MAX_CPUS, CPU_TOPOLOGY_CAPACITY, already_present, cpu_list_contains, cpu_topology,
+    is_efficiency_frequency, override_capacity, overrides, parse_decimal,
 };
 use pingu_protocol::path::HookPath;
 
@@ -190,9 +191,56 @@ fn game_executable_argument(argc: c_int, argv: *const *const c_char) -> Option<*
     windows_game.or(if windows_helper { None } else { unix_game })
 }
 
-/// Limits Wine to Artifact's processor count on larger hosts unless the user
-/// already chose a `WINE_CPU_TOPOLOGY` (see `ARTIFACT_MAX_CPUS`).
-unsafe fn cap_cpu_topology() {
+fn read_file<'a>(path: &CStr, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    // Raw syscall: `read` is one of this library's own interposers.
+    let count = unsafe { libc::syscall(libc::SYS_read, fd, buffer.as_mut_ptr(), buffer.len()) };
+    unsafe { libc::close(fd) };
+    buffer.get(..usize::try_from(count).ok()?)
+}
+
+fn max_frequency(cpu: usize) -> Option<usize> {
+    let mut path = [0u8; 80];
+    unsafe {
+        libc::snprintf(
+            path.as_mut_ptr().cast(),
+            path.len(),
+            c"/sys/devices/system/cpu/cpu%zu/cpufreq/cpuinfo_max_freq".as_ptr(),
+            cpu,
+        )
+    };
+    let mut value = [0u8; 32];
+    parse_decimal(read_file(
+        CStr::from_bytes_until_nul(&path).ok()?,
+        &mut value,
+    )?)
+}
+
+/// Intel lists its E cores; other hybrids (Zen 4c/5c) only show a lower clock.
+fn efficiency_cpus(cpus: impl Iterator<Item = usize> + Clone) -> libc::cpu_set_t {
+    let mut set: libc::cpu_set_t = unsafe { core::mem::zeroed() };
+    let mut buffer = [0u8; 1024];
+    if let Some(list) = read_file(c"/sys/devices/cpu_atom/cpus", &mut buffer) {
+        for cpu in cpus.filter(|&cpu| cpu_list_contains(list, cpu)) {
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+        return set;
+    }
+    let highest = cpus.clone().filter_map(max_frequency).max().unwrap_or(0);
+    for cpu in cpus {
+        if max_frequency(cpu).is_some_and(|value| is_efficiency_frequency(value, highest)) {
+            unsafe { libc::CPU_SET(cpu, &mut set) };
+        }
+    }
+    set
+}
+
+/// Gives Wine Artifact's processor count unless the user already chose a
+/// `WINE_CPU_TOPOLOGY` (see `ARTIFACT_MAX_CPUS`).
+unsafe fn set_cpu_topology() {
     let value = unsafe { libc::getenv(c"WINE_CPU_TOPOLOGY".as_ptr()) };
     if !value.is_null() && unsafe { value.read() } != 0 {
         return;
@@ -203,8 +251,14 @@ unsafe fn cap_cpu_topology() {
         return;
     }
     let cpus = (0..libc::CPU_SETSIZE as usize).filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) });
+    let efficiency = if cpus.clone().count() > ARTIFACT_MAX_CPUS {
+        efficiency_cpus(cpus.clone())
+    } else {
+        unsafe { core::mem::zeroed() }
+    };
+    let is_efficiency = |cpu| unsafe { libc::CPU_ISSET(cpu, &efficiency) };
     let mut topology = [0u8; CPU_TOPOLOGY_CAPACITY];
-    if cpu_topology(cpus, &mut topology).is_some() {
+    if cpu_topology(cpus, is_efficiency, &mut topology).is_some() {
         // Overwrite: an exported empty value must not keep the cap off.
         unsafe { libc::setenv(c"WINE_CPU_TOPOLOGY".as_ptr(), topology.as_ptr().cast(), 1) };
     }
@@ -231,7 +285,7 @@ pub unsafe extern "C" fn pingu_setup_environment(
                 libc::setenv(c"PROTON_DISABLE_LSTEAMCLIENT".as_ptr(), c"1".as_ptr(), 0);
             }
             if crate::path::is_artifact() {
-                cap_cpu_topology();
+                set_cpu_topology();
             }
         }
         if game_process {

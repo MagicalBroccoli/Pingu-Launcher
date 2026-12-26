@@ -56,7 +56,7 @@ order, which `xtask` verifies:
 | `00100` | `path.rs` | Reads `PINGU_HOOK_PATH`. Every other module reads the result through `path::active()` |
 | `00102` | `debug.rs` | `PINGU_DEBUG`/`PINGU_LOG`; every other module's logging goes through its C ABI |
 | `00103` | `gamescope.rs` | Detects a Gamescope session and keeps `LD_PRELOAD` alive across its re-exec; interposes `setenv`/`unsetenv` |
-| `00201` | `environment.rs` | Decides whether this process is the game's own `.exe`, forces the native DLL overrides of the active path, triggers `registry.rs`. On the Artifact path it also sets `PROTON_DISABLE_LSTEAMCLIENT` and caps `WINE_CPU_TOPOLOGY` |
+| `00201` | `environment.rs` | Decides whether this process is the game's own `.exe`, forces the native DLL overrides of the active path, triggers `registry.rs`. On the Artifact path it also sets `PROTON_DISABLE_LSTEAMCLIENT` and sets `WINE_CPU_TOPOLOGY` to 16 CPUs, performance cores first |
 | `00202` | `faketime.rs` | The `gettimeofday` clock offset |
 | `00203` | `hooks.rs` | Signal interposition that keeps the active path's `SIGSEGV`/`SIGSYS` (and, on the Artifact path, `SIGILL`) handlers ahead of Wine's own, the post-fork recovery, and the opt-in `win32u` duplicate-`free` guard (`hooks/pending_frees.rs`) |
 

@@ -74,32 +74,70 @@ pub fn override_capacity(existing: Option<usize>, dll_length: usize) -> Option<u
     prefix.checked_add(dll_length)?.checked_add(5)
 }
 
-/// Artifact presents at most this many processors in the PEB that game code
-/// reads, while Wine checks some requests against the host's real count. On
-/// larger hosts the two disagree: Wine's `SystemFunction036` asks for random
-/// bytes sized for 16 CPUs and Wine rejects the request, so `rand_s` and
-/// `std::random_device` fail (Planet Zoo 2's DirectStorage stops at startup).
+/// Artifact presents exactly this many processors, while Wine checks some
+/// requests against its own count. When the two disagree, requests sized for
+/// 16 CPUs fail: on larger hosts `rand_s` (Planet Zoo 2's DirectStorage), on
+/// smaller ones a 16-CPU affinity mask (Rayman Legends Retold).
 pub const ARTIFACT_MAX_CPUS: usize = 16;
 
 /// `"16:"`, up to 16 four-digit CPU numbers with separators, and a NUL.
 pub const CPU_TOPOLOGY_CAPACITY: usize = 3 + ARTIFACT_MAX_CPUS * 5 + 1;
 
-/// Builds a NUL-terminated `WINE_CPU_TOPOLOGY` value that limits Wine to the
-/// first `ARTIFACT_MAX_CPUS` of `cpus` (ascending host CPU numbers). Returns
-/// the value length without the NUL, or `None` when no cap is needed or a
-/// CPU number does not fit.
+/// Builds a NUL-terminated `WINE_CPU_TOPOLOGY` value with exactly
+/// `ARTIFACT_MAX_CPUS` processors from `cpus` (ascending host CPU numbers).
+/// Larger hosts give up efficiency cores first, smaller ones repeat their CPUs.
+/// Returns the value length without the NUL, or `None` when the host already
+/// has exactly 16, `cpus` is empty, or a CPU number does not fit.
 pub fn cpu_topology(
     cpus: impl IntoIterator<Item = usize>,
+    is_efficiency: impl Fn(usize) -> bool,
     output: &mut [u8; CPU_TOPOLOGY_CAPACITY],
 ) -> Option<usize> {
     let mut chosen = [0usize; ARTIFACT_MAX_CPUS];
-    for (count, cpu) in cpus.into_iter().enumerate() {
-        if count == ARTIFACT_MAX_CPUS {
-            return write_topology(&chosen, output);
+    let mut spare = [0usize; ARTIFACT_MAX_CPUS];
+    let (mut total, mut found, mut spares) = (0, 0, 0);
+    for cpu in cpus {
+        total += 1;
+        let (list, length) = if is_efficiency(cpu) {
+            (&mut spare, &mut spares)
+        } else {
+            (&mut chosen, &mut found)
+        };
+        if *length < ARTIFACT_MAX_CPUS {
+            list[*length] = cpu;
+            *length += 1;
         }
-        chosen[count] = cpu;
     }
-    None
+    if total == 0 || total == ARTIFACT_MAX_CPUS {
+        return None;
+    }
+    let filled = spares.min(ARTIFACT_MAX_CPUS - found);
+    chosen[found..found + filled].copy_from_slice(&spare[..filled]);
+    found += filled;
+    chosen[..found].sort_unstable();
+    for index in found..ARTIFACT_MAX_CPUS {
+        chosen[index] = chosen[index % found];
+    }
+    write_topology(&chosen, output)
+}
+
+/// Whether `cpu` is in a sysfs CPU list such as `0-3,8`.
+pub fn cpu_list_contains(list: &[u8], cpu: usize) -> bool {
+    list.trim_ascii().split(|&byte| byte == b',').any(|range| {
+        let mut bounds = range.splitn(2, |&byte| byte == b'-').map(parse_decimal);
+        let first = bounds.next().flatten();
+        let last = bounds.next().unwrap_or(first);
+        matches!((first, last), (Some(first), Some(last)) if (first..=last).contains(&cpu))
+    })
+}
+
+pub fn parse_decimal(digits: &[u8]) -> Option<usize> {
+    core::str::from_utf8(digits.trim_ascii()).ok()?.parse().ok()
+}
+
+/// Zen 4c/5c cores clock far lower; X3D and favored cores differ by a few percent.
+pub fn is_efficiency_frequency(frequency: usize, highest: usize) -> bool {
+    frequency.saturating_mul(5) < highest.saturating_mul(4)
 }
 
 fn write_topology(cpus: &[usize], output: &mut [u8; CPU_TOPOLOGY_CAPACITY]) -> Option<usize> {
@@ -145,7 +183,8 @@ fn push_decimal(push: &mut impl FnMut(u8) -> Option<()>, value: usize) -> Option
 #[cfg(test)]
 mod tests {
     use super::{
-        ARTIFACT_OVERRIDES, CPU_TOPOLOGY_CAPACITY, REFLEX_OVERRIDES, already_present, cpu_topology,
+        ARTIFACT_OVERRIDES, CPU_TOPOLOGY_CAPACITY, REFLEX_OVERRIDES, already_present,
+        cpu_list_contains, cpu_topology, is_efficiency_frequency,
     };
 
     #[test]
@@ -176,8 +215,13 @@ mod tests {
     }
 
     fn topology(cpus: impl IntoIterator<Item = usize>) -> Option<Topology> {
+        hybrid(cpus, "")
+    }
+
+    fn hybrid(cpus: impl IntoIterator<Item = usize>, efficiency: &str) -> Option<Topology> {
         let mut output = [0xff; CPU_TOPOLOGY_CAPACITY];
-        let length = cpu_topology(cpus, &mut output)?;
+        let is_efficiency = |cpu| cpu_list_contains(efficiency.as_bytes(), cpu);
+        let length = cpu_topology(cpus, is_efficiency, &mut output)?;
         assert_eq!(output[length], 0);
         Some(Topology(output, length))
     }
@@ -190,10 +234,52 @@ mod tests {
     }
 
     #[test]
-    fn hosts_with_sixteen_or_fewer_cpus_are_left_alone() {
-        assert!(topology(0..12).is_none());
+    fn hosts_with_exactly_sixteen_cpus_are_left_alone() {
         assert!(topology(0..16).is_none());
         assert!(topology([]).is_none());
+    }
+
+    #[test]
+    fn smaller_hosts_repeat_their_cpus_up_to_sixteen() {
+        for (topology, expected) in [
+            (topology(0..12), "16:0,1,2,3,4,5,6,7,8,9,10,11,0,1,2,3"),
+            (hybrid(0..8, "0-3"), "16:0,1,2,3,4,5,6,7,0,1,2,3,4,5,6,7"),
+            (topology([2, 7, 9]), "16:2,7,9,2,7,9,2,7,9,2,7,9,2,7,9,2"),
+        ] {
+            assert_eq!(
+                topology.as_ref().map(Topology::bytes),
+                Some(expected.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn hybrid_hosts_keep_performance_cores_first() {
+        // Arrow Lake interleaves both core types.
+        assert_eq!(
+            hybrid(0..24, "2-9,14-21").as_ref().map(Topology::bytes),
+            Some(b"16:0,1,2,3,4,5,6,7,8,9,10,11,12,13,22,23".as_slice())
+        );
+        // Efficiency cores at the start of the list do not displace later ones.
+        assert_eq!(
+            hybrid(0..24, "0-7").as_ref().map(Topology::bytes),
+            Some(b"16:8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23".as_slice())
+        );
+        assert_eq!(
+            hybrid(0..24, "0-19").as_ref().map(Topology::bytes),
+            Some(b"16:0,1,2,3,4,5,6,7,8,9,10,11,20,21,22,23".as_slice())
+        );
+    }
+
+    #[test]
+    fn sysfs_cpu_lists_and_core_frequencies() {
+        for (cpu, expected) in [(0, true), (2, true), (3, false), (8, true), (9, false)] {
+            assert_eq!(cpu_list_contains(b"0-2,8\n", cpu), expected, "{cpu}");
+        }
+        assert!(!cpu_list_contains(b"\n", 0));
+        // Zen 5c beside Zen 5, then an X3D die beside a frequency die.
+        assert!(is_efficiency_frequency(3_300_000, 5_100_000));
+        assert!(!is_efficiency_frequency(5_250_000, 5_750_000));
     }
 
     #[test]

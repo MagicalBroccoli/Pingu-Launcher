@@ -304,8 +304,9 @@ Artifact path only:
 | `PINGU_RESOLVER_BRIDGE` | `0` turns off the PE resolver bridge (diagnosis only, Artifact games need it) |
 | `PINGU_SYSCALL_LEAK_TRAP` | `0` turns off the guard against Windows syscalls that slip past Wine's syscall dispatch (diagnosis only) |
 
-On the Artifact path `pingu-hook` also sets `PROTON_DISABLE_LSTEAMCLIENT=1` unless it is already set. On
-hosts with more than 16 CPUs it limits Wine to 16 through `WINE_CPU_TOPOLOGY` (a value you set yourself wins).
+On the Artifact path `pingu-hook` also sets `PROTON_DISABLE_LSTEAMCLIENT=1` unless it is already set. It
+gives Wine exactly 16 CPUs through `WINE_CPU_TOPOLOGY` (a value you set yourself wins): hosts with more
+keep their performance cores first, hosts with fewer repeat theirs.
 
 ## Update, Disable And Recover
 
