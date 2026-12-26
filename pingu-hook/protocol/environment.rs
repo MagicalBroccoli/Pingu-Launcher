@@ -53,9 +53,17 @@ pub const fn overrides(path: HookPath) -> &'static [&'static CStr] {
 
 pub fn already_present(existing: &[u8], dll: &[u8]) -> bool {
     dll.is_empty()
-        || existing
-            .split(|&byte| byte == b';')
-            .any(|entry| entry.split(|&byte| byte == b'=').next() == Some(dll))
+        || existing.split(|&byte| byte == b';').any(|entry| {
+            let names = entry.split(|&byte| byte == b'=').next().unwrap_or_default();
+            names.split(|&byte| byte == b',').any(|name| {
+                name.trim_ascii()
+                    .split_at_checked(dll.len())
+                    .is_some_and(|(stem, suffix)| {
+                        stem.eq_ignore_ascii_case(dll)
+                            && (suffix.is_empty() || suffix.eq_ignore_ascii_case(b".dll"))
+                    })
+            })
+        })
 }
 
 pub fn override_capacity(existing: Option<usize>, dll_length: usize) -> Option<usize> {
@@ -136,7 +144,28 @@ fn push_decimal(push: &mut impl FnMut(u8) -> Option<()>, value: usize) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{ARTIFACT_OVERRIDES, CPU_TOPOLOGY_CAPACITY, REFLEX_OVERRIDES, cpu_topology};
+    use super::{
+        ARTIFACT_OVERRIDES, CPU_TOPOLOGY_CAPACITY, REFLEX_OVERRIDES, already_present, cpu_topology,
+    };
+
+    #[test]
+    fn recognizes_existing_dll_overrides() {
+        for (existing, expected) in [
+            ("dxgi=b", true),
+            ("d3d11,DXGI=b", true),
+            ("hid=n; D3D11.dll, DxGi.DLL =b", true),
+            ("dxgi=", true),
+            ("dxgi2,dxgihelper.dll=b", false),
+            ("hid=dxgi", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                already_present(existing.as_bytes(), b"dxgi"),
+                expected,
+                "{existing}"
+            );
+        }
+    }
 
     struct Topology([u8; CPU_TOPOLOGY_CAPACITY], usize);
 
